@@ -1,0 +1,17 @@
+# Dependencies
+node_modules/
+dist/
+dist-ssr/
+
+# Tauri / Rust build artifacts
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.log
+.vscode/
+.idea/
+.env
+.env.local
