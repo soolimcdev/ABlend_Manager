@@ -87,10 +87,16 @@ export async function refreshCatalog(
 }
 
 export async function refreshReleaseInfo(
-  addons: Addon[]
-): Promise<Array<[string, DownloadInfo]>> {
-  if (!isTauriRuntime() || addons.length === 0) return [];
-  return invoke<Array<[string, DownloadInfo]>>("refresh_release_info", { addons });
+  addons: Addon[],
+  force = false
+): Promise<{ items: Array<[string, DownloadInfo]>; rateLimited: boolean }> {
+  if (!isTauriRuntime() || addons.length === 0) {
+    return { items: [], rateLimited: false };
+  }
+  return invoke<{ items: Array<[string, DownloadInfo]>; rateLimited: boolean }>(
+    "refresh_release_info",
+    { addons, force }
+  );
 }
 
 export async function resolveAddonDownload(addon: Addon): Promise<DownloadInfo> {

@@ -44,6 +44,11 @@ async fn load_cached_catalog() -> Result<Option<CatalogPayload>, String> {
         for (k, v) in extra {
             addon.extra_links.entry(k).or_insert(v);
         }
+        if let Some(info) = addon.download_info.as_mut() {
+            if info.content_hash.is_none() {
+                info.content_hash = integrity::expected_sha256(None, &info.download_url);
+            }
+        }
         if let Some(ko) = translator::builtin_ko_description(&addon.name) {
             addon.description_ko = Some(ko.to_string());
         } else if let Some(ref existing_ko) = addon.description_ko {
@@ -319,11 +324,14 @@ async fn refresh_catalog(
 }
 
 #[tauri::command]
-async fn refresh_release_info(addons: Vec<Addon>) -> Result<Vec<(String, DownloadInfo)>, String> {
-    let resolved = resolver::refresh_release_info(&addons).await?;
+async fn refresh_release_info(
+    addons: Vec<Addon>,
+    force: Option<bool>,
+) -> Result<resolver::ReleaseRefreshBatch, String> {
+    let resolved = resolver::refresh_release_info(&addons, force.unwrap_or(false)).await?;
     if let Ok(Some(mut payload)) = cache::load_catalog() {
         let mut changed = false;
-        for (id, info) in &resolved {
+        for (id, info) in &resolved.items {
             if let Some(item) = payload.addons.iter_mut().find(|addon| addon.id == *id) {
                 item.download_info = Some(info.clone());
                 changed = true;
@@ -415,8 +423,12 @@ async fn download_and_install_addon(
     blender: Option<BlenderInstallation>,
     auto_install: bool,
 ) -> Result<(String, Option<InstallResult>), String> {
-    let info = match addon.download_info.clone() {
-        Some(dl) if dl.strategy == "github_release" || dl.strategy == "blender_extension" => dl,
+    let mut info = match addon.download_info.clone() {
+        Some(dl) if dl.strategy == "blender_extension" && dl.can_direct_download => dl,
+        Some(dl) if dl.strategy == "github_release" => {
+            // Recheck the latest release so an update does not reuse a stale cached asset.
+            resolver::resolve_addon_download(&addon).await.unwrap_or(dl)
+        }
         _ => resolver::resolve_addon_download(&addon).await?,
     };
 
@@ -430,10 +442,29 @@ async fn download_and_install_addon(
 
     let dest_dir = cache::active_download_dir();
 
-    let expected_hash = crate::integrity::expected_sha256(
+    let mut expected_hash = crate::integrity::expected_sha256(
         info.content_hash.as_deref(),
         &info.download_url,
     );
+    if info.strategy == "blender_extension" && expected_hash.is_none() {
+        if let Ok(exts) = extensions::fetch_official_extensions().await {
+            if let Some(fresh) = exts.into_iter().find(|item| item.id == addon.id) {
+                if let Some(dl) = fresh.download_info {
+                    info = dl;
+                    expected_hash = crate::integrity::expected_sha256(
+                        info.content_hash.as_deref(),
+                        &info.download_url,
+                    );
+                }
+            }
+        }
+        if expected_hash.is_none() {
+            return Err(tr!(
+                "Could not verify the official extension download hash. Refresh the catalog and try again.",
+                "공식 확장 다운로드 해시를 확인하지 못했습니다. 목록을 새로고침한 뒤 다시 시도해 주세요."
+            ));
+        }
+    }
     let zip_path = resolver::download_zip_file(
         &app,
         &addon.id,

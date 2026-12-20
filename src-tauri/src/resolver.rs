@@ -896,9 +896,12 @@ pub async fn download_zip_file(
     Ok(target)
 }
 
-fn needs_release_lookup(addon: &Addon) -> bool {
+fn needs_release_lookup(addon: &Addon, force: bool) -> bool {
     if addon.github_repo.is_none() && crate::parser::extract_github_repo(&addon.url).is_none() {
         return false;
+    }
+    if force {
+        return true;
     }
     match addon.download_info.as_ref() {
         Some(info) => {
@@ -912,13 +915,21 @@ fn needs_release_lookup(addon: &Addon) -> bool {
     }
 }
 
-/// Look up the latest GitHub release for the given add-ons and return updated download info.
-/// Stops early when GitHub rate-limits the request, keeping whatever was resolved.
-pub async fn refresh_release_info(addons: &[Addon]) -> Result<Vec<(String, DownloadInfo)>, String> {
-    let mut out = Vec::new();
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseRefreshBatch {
+    pub items: Vec<(String, DownloadInfo)>,
+    pub rate_limited: bool,
+}
+
+/// Look up the latest GitHub release for the given add-ons.
+/// `force` rechecks add-ons that already have a cached release tag.
+/// A rate limit stops the batch and is reported so callers can retry the rest later.
+pub async fn refresh_release_info(addons: &[Addon], force: bool) -> Result<ReleaseRefreshBatch, String> {
+    let mut items = Vec::new();
     let mut rate_limited = false;
     for addon in addons {
-        if !needs_release_lookup(addon) {
+        if !needs_release_lookup(addon, force) {
             continue;
         }
         match resolve_addon_download(addon).await {
@@ -926,7 +937,7 @@ pub async fn refresh_release_info(addons: &[Addon]) -> Result<Vec<(String, Downl
                 if info.note.contains("요청 한도") || info.note.to_lowercase().contains("rate limit") {
                     rate_limited = true;
                 }
-                out.push((addon.id.clone(), info));
+                items.push((addon.id.clone(), info));
             }
             Err(_) => {}
         }
@@ -935,13 +946,13 @@ pub async fn refresh_release_info(addons: &[Addon]) -> Result<Vec<(String, Downl
         }
         tokio::time::sleep(Duration::from_millis(80)).await;
     }
-    if out.is_empty() && rate_limited {
+    if items.is_empty() && rate_limited {
         return Err(tr!(
             "GitHub API rate limit reached. Add a GitHub token in Settings.",
             "GitHub API 요청 한도 초과 — 설정에서 GitHub 토큰을 입력해 주세요."
         ));
     }
-    Ok(out)
+    Ok(ReleaseRefreshBatch { items, rate_limited })
 }
 
 

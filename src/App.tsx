@@ -156,8 +156,11 @@ export default function App() {
 
   const fetchedPopCategories = useRef<Set<string>>(new Set());
   const releaseLookupIds = useRef<Set<string>>(new Set());
+  const releaseLookupPaused = useRef(false);
   const addonsRef = useRef<Addon[]>([]);
   addonsRef.current = addons;
+  const installedAddonsRef = useRef<InstalledAddon[]>([]);
+  installedAddonsRef.current = installedAddons;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const catBarRef = useRef<HTMLDivElement | null>(null);
   const activeTheme: "light" | "dark" = settings.theme === "dark" ? "dark" : "light";
@@ -432,6 +435,8 @@ export default function App() {
   }
 
   async function syncInstalledReleaseInfo(installed: InstalledAddon[], force = false) {
+    if (force) releaseLookupPaused.current = false;
+    if (!force && releaseLookupPaused.current) return;
     const catalog = [...(settingsRef.current.customAddons ?? []), ...addonsRef.current];
     const targets = catalog.filter((addon) => {
       if (!findInstalledAddon(addon, installed)) return false;
@@ -442,11 +447,24 @@ export default function App() {
       return force || !tag || branchOnly;
     });
     if (targets.length === 0) return;
-    for (const addon of targets) releaseLookupIds.current.add(addon.id);
     try {
-      const resolved = await refreshReleaseInfo(targets);
-      if (resolved.length === 0) return;
-      const byId = new Map(resolved);
+      const resolved = await refreshReleaseInfo(targets, force);
+      const byId = new Map(resolved.items);
+      for (const addon of targets) {
+        if (byId.has(addon.id)) releaseLookupIds.current.add(addon.id);
+        else releaseLookupIds.current.delete(addon.id);
+      }
+      if (resolved.rateLimited) {
+        releaseLookupPaused.current = true;
+        setStatusMessage(
+          tr(
+            activeLang,
+            "GitHub rate limit reached while checking updates. Refresh the library after adding a token or waiting.",
+            "업데이트 확인 중 GitHub 요청 한도에 도달했습니다. 토큰을 넣거나 잠시 뒤 라이브러리를 새로고침해 주세요."
+          )
+        );
+      }
+      if (byId.size === 0) return;
       setAddons((prev) =>
         prev.map((addon) => {
           const info = byId.get(addon.id);
@@ -465,7 +483,7 @@ export default function App() {
         });
       }
     } catch (err) {
-      for (const addon of targets) releaseLookupIds.current.delete(addon.id);
+      releaseLookupPaused.current = true;
       setStatusMessage(
         tr(activeLang, `Could not check add-on updates: ${String(err)}`, `애드온 업데이트를 확인하지 못했습니다: ${String(err)}`)
       );
@@ -536,8 +554,10 @@ export default function App() {
           try {
             const live = await refreshCatalog(false);
             fetchedPopCategories.current.clear();
-            releaseLookupIds.current.clear();
-            setAddons(live.addons);
+      releaseLookupIds.current.clear();
+      releaseLookupPaused.current = false;
+      setAddons(live.addons);
+      void syncInstalledReleaseInfo(installedAddonsRef.current, true);
             setUpdatedAt(live.updatedAt);
             const remainKo = live.addons.filter(
               (a) => a.description && !a.descriptionKo
@@ -1228,7 +1248,9 @@ export default function App() {
       const payload = await refreshCatalog(false);
       fetchedPopCategories.current.clear();
       releaseLookupIds.current.clear();
+      releaseLookupPaused.current = false;
       setAddons(payload.addons);
+      void syncInstalledReleaseInfo(installedAddonsRef.current, true);
       setUpdatedAt(payload.updatedAt);
       const remainKo = payload.addons.filter(
         (a) => a.description && !a.descriptionKo

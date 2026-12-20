@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::OnceLock;
 
 use chrono::Local;
@@ -15,6 +16,23 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 use crate::models::{
     BackupResult, BlenderInstallation, InstallResult, InstalledAddon, MigrationResult,
 };
+
+static HELPER_BLENDER_PROCESSES: AtomicUsize = AtomicUsize::new(0);
+
+struct HelperBlenderGuard;
+
+impl HelperBlenderGuard {
+    fn enter() -> Self {
+        HELPER_BLENDER_PROCESSES.fetch_add(1, Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for HelperBlenderGuard {
+    fn drop(&mut self) {
+        HELPER_BLENDER_PROCESSES.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 const RESULT_MARKER: &str = "__ABM_INSTALL_RESULT__=";
 const LIST_MARKER: &str = "__ABM_ADDON_LIST__=";
@@ -74,6 +92,7 @@ pub fn query_blender_version(executable: &Path) -> Option<String> {
     if !executable.exists() || !executable.is_file() {
         return None;
     }
+    let _helper = HelperBlenderGuard::enter();
     let output = blender_command(executable).arg("--version").output().ok()?;
     let combined = format!(
         "{}\n{}",
@@ -240,6 +259,7 @@ fn run_blender_python_script(
         .unwrap_or(0);
     let tmp_path = env::temp_dir().join(format!("abm_{tag}_{}_{stamp}.py", std::process::id()));
     fs::write(&tmp_path, script).map_err(|e| tr!("Failed to create temporary Python script: {e}", "임시 Python 스크립트 생성 실패: {e}"))?;
+    let _helper = HelperBlenderGuard::enter();
     let res = blender_command(exe)
         .args(["--background", "--python"])
         .arg(&tmp_path)
@@ -597,6 +617,7 @@ cfg_dir = bpy.utils.user_resource('CONFIG') or ''
 ext_dir = os.path.normcase(os.path.join(os.path.dirname(cfg_dir), 'extensions')) if cfg_dir else ''
 en_cnt = 0
 dis_cnt = 0
+failed = []
 for mod in addon_utils.modules(refresh=True):
     raw_file = getattr(mod, '__file__', '') or ''
     mod_file = os.path.normcase(raw_file)
@@ -609,17 +630,21 @@ for mod in addon_utils.modules(refresh=True):
             result = bpy.ops.preferences.addon_enable(module=m)
             if 'FINISHED' in result:
                 en_cnt += 1
+            else:
+                failed.append(m)
         except Exception:
-            pass
+            failed.append(m)
     elif m not in target_set and m in enabled_set:
         try:
             result = bpy.ops.preferences.addon_disable(module=m)
             if 'FINISHED' in result:
                 dis_cnt += 1
+            else:
+                failed.append(m)
         except Exception:
-            pass
+            failed.append(m)
 bpy.ops.wm.save_userpref()
-print('__RESULT_MARKER__' + json.dumps({'ok': True, 'enabled': en_cnt, 'disabled': dis_cnt}, ensure_ascii=True))
+print('__RESULT_MARKER__' + json.dumps({'ok': len(failed) == 0, 'enabled': en_cnt, 'disabled': dis_cnt, 'failed': failed}, ensure_ascii=True))
 "#
         .replace("__MODS__", &mods_json)
         .replace("__RESULT_MARKER__", RESULT_MARKER);
@@ -635,6 +660,23 @@ print('__RESULT_MARKER__' + json.dumps({'ok': True, 'enabled': en_cnt, 'disabled
 
     let en = parsed.get("enabled").and_then(|v| v.as_u64()).unwrap_or(0);
     let dis = parsed.get("disabled").and_then(|v| v.as_u64()).unwrap_or(0);
+    let failed = parsed
+        .get("failed")
+        .and_then(|v| v.as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    if parsed.get("ok").and_then(|v| v.as_bool()) != Some(true) || !failed.is_empty() {
+        return Err(tr!(
+            "Profile '{profile_name}' was only partly applied ({en} enabled, {dis} disabled, {} failed)",
+            "프로필 '{profile_name}'이 일부만 적용되었습니다 (활성화 {en}개, 비활성화 {dis}개, 실패 {}개)",
+            failed.len()
+        ));
+    }
     Ok(tr!(
         "Applied profile '{profile_name}' ({en} enabled, {dis} disabled)", "프로필 '{profile_name}' 적용 완료 (활성화 {en}개, 비활성화 {dis}개)"
     ))
@@ -1377,7 +1419,7 @@ fn blender_closed_install_error(blender: &BlenderInstallation, zip_path: &Path) 
     }
 }
 
-pub fn is_blender_running() -> bool {
+fn blender_process_count() -> usize {
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -1388,16 +1430,28 @@ pub fn is_blender_running() -> bool {
             .output()
         {
             let stdout = String::from_utf8_lossy(&out.stdout).to_lowercase();
-            return stdout.contains("blender.exe");
+            return stdout
+                .lines()
+                .filter(|line| line.contains("blender.exe"))
+                .count();
         }
-        false
+        0
     }
     #[cfg(not(target_os = "windows"))]
     {
         Command::new("pgrep")
             .args(["-i", "blender"])
             .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false)
+            .map(|o| {
+                String::from_utf8_lossy(&o.stdout)
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .count()
+            })
+            .unwrap_or(0)
     }
+}
+
+pub fn is_blender_running() -> bool {
+    blender_process_count() > HELPER_BLENDER_PROCESSES.load(Ordering::SeqCst)
 }
