@@ -161,8 +161,12 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
 }
 
 fn descriptions_match(left: &str, right: &str) -> bool {
-    left == right
-        || parser::sanitize_description_text(left).0 == parser::sanitize_description_text(right).0
+    if left == right {
+        return true;
+    }
+    let left_clean = parser::sanitize_description_text(left).0;
+    let right_clean = parser::sanitize_description_text(right).0;
+    left_clean == right_clean || left_clean == right || right_clean == left
 }
 
 fn merge_korean_translations(
