@@ -1,5 +1,5 @@
 import type { Addon, InstalledAddon, SortMode } from "../types";
-import { getCategoryKorean } from "./categoryLabels";
+import { getCategoryKorean } from "./categoryLabels.ts";
 
 export const ALL_CATEGORIES_KEY = "__ALL__";
 
@@ -40,6 +40,7 @@ export function filterAndSortAddons(
     recentOnly: boolean;
     favoriteIds: Set<string>;
     sortMode: SortMode;
+    translatedDescriptions?: Record<string, string>;
   }
 ): Addon[] {
   const q = options.query.trim().toLowerCase();
@@ -74,6 +75,7 @@ export function filterAndSortAddons(
         addon.name,
         addon.description,
         addon.descriptionKo ?? "",
+        options.translatedDescriptions?.[addon.id] ?? "",
         addon.category,
         getCategoryKorean(addon.category),
         addon.subcategory,
@@ -90,9 +92,13 @@ export function filterAndSortAddons(
 
   if (options.sortMode === "popular") {
     return [...filtered].sort((a, b) => {
-      const sa = a.githubStars ?? -1;
-      const sb = b.githubStars ?? -1;
-      if (sb !== sa) return sb - sa;
+      const rank = (addon: Addon) => {
+        if (addon.githubStars != null) return 2_000_000 + addon.githubStars;
+        if (addon.platform === "Blender Extensions") return 1_000_000;
+        return 0;
+      };
+      const diff = rank(b) - rank(a);
+      if (diff !== 0) return diff;
       return a.name.localeCompare(b.name);
     });
   }
@@ -125,23 +131,18 @@ export function findInstalledAddon(
   installed: InstalledAddon[]
 ): InstalledAddon | null {
   if (installed.length === 0) return null;
-  const targets = new Set<string>();
-  targets.add(normalizeKey(addon.name));
-  if (addon.githubRepo) {
-    const repoName = addon.githubRepo.split("/")[1] ?? "";
-    if (repoName) targets.add(normalizeKey(repoName));
-  }
+  const nameKey = normalizeKey(addon.name);
+  const repoKey = addon.githubRepo ? normalizeKey(addon.githubRepo.split("/")[1] ?? "") : "";
+  const matches: InstalledAddon[] = [];
   for (const item of installed) {
     const modKey = normalizeKey(item.module.replace(/^bl_ext\.[^.]+\./, ""));
-    const nameKey = normalizeKey(item.name);
-    if (
-      (modKey.length >= 3 && targets.has(modKey)) ||
-      (nameKey.length >= 3 && targets.has(nameKey))
-    ) {
-      return item;
-    }
+    const installedName = normalizeKey(item.name);
+    const nameMatch = nameKey.length >= 4 && installedName === nameKey;
+    const moduleMatch = repoKey.length >= 4 && modKey === repoKey;
+    const moduleNameMatch = nameKey.length >= 4 && modKey === nameKey;
+    if (nameMatch || moduleMatch || moduleNameMatch) matches.push(item);
   }
-  return null;
+  return matches.length === 1 ? matches[0] : null;
 }
 
 export function isAddonInstalledLocally(

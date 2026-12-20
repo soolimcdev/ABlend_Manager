@@ -8,6 +8,7 @@ pub mod integrity;
 pub mod models;
 pub mod parser;
 pub mod resolver;
+pub mod secrets;
 pub mod translator;
 
 use std::collections::HashMap;
@@ -80,19 +81,23 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         None => return Ok(None),
     };
 
-    let missing_items: Vec<(usize, String)> = payload
+    let missing_items: Vec<(String, String)> = payload
         .addons
         .iter()
-        .enumerate()
-        .filter(|(_, a)| {
+        .filter(|a| {
             !a.description.trim().is_empty()
                 && a.description_ko
                     .as_deref()
                     .map(|s| s.trim().is_empty() || s.starts_with("[자동 번역"))
                     .unwrap_or(true)
         })
-        .map(|(i, a)| (i, a.description.clone()))
+        .map(|a| (a.id.clone(), a.description.clone()))
         .collect();
+    let source_by_id: std::collections::HashMap<String, String> = missing_items
+        .iter()
+        .map(|(id, description)| (id.clone(), description.clone()))
+        .collect();
+    let mut translated_pairs: Vec<(String, String, String)> = Vec::new();
 
     if missing_items.is_empty() {
         return Ok(Some(payload));
@@ -106,16 +111,31 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
     );
 
     for chunk in missing_items.chunks(30) {
-        let translated = translator::translate_chunk_fast(chunk).await;
+        let keyed: Vec<(usize, String)> = chunk
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, description))| (idx, description.clone()))
+            .collect();
+        let translated = translator::translate_chunk_fast(&keyed).await;
         let mut live_pairs: Vec<(String, String)> = Vec::new();
         for (idx, ko) in translated {
-            payload.addons[idx].description_ko = Some(ko.clone());
-            live_pairs.push((payload.addons[idx].id.clone(), ko));
+            let Some((id, _)) = chunk.get(idx) else {
+                continue;
+            };
+            if let Some(addon) = payload.addons.iter_mut().find(|addon| addon.id == *id) {
+                addon.description_ko = Some(ko.clone());
+            }
+            if let Some(source) = source_by_id.get(id) {
+                translated_pairs.push((id.clone(), source.clone(), ko.clone()));
+            }
+            live_pairs.push((id.clone(), ko));
         }
         processed += chunk.len();
         if !live_pairs.is_empty() {
             let _ = app.emit("addons-translated", &live_pairs);
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
+            if let Ok(Some(saved)) = merge_korean_translations(&translated_pairs) {
+                payload = saved;
+            }
         }
         let _ = app.emit(
             "sync-status",
@@ -123,8 +143,53 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         );
     }
 
-    let saved = cache::save_catalog(&payload.addons, &payload.source_url)?;
-    Ok(Some(saved))
+    if translated_pairs.is_empty() {
+        return Ok(cache::load_catalog()?.or(Some(payload)));
+    }
+    match merge_korean_translations(&translated_pairs) {
+        Ok(Some(saved)) => Ok(Some(saved)),
+        Ok(None) => {
+            cache::replace_catalog_if_missing(
+                &payload.addons,
+                &payload.source_url,
+                payload.warnings.clone(),
+            )?;
+            Ok(Some(payload))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn descriptions_match(left: &str, right: &str) -> bool {
+    if left == right {
+        return true;
+    }
+    let left_clean = parser::sanitize_description_text(left).0;
+    let right_clean = parser::sanitize_description_text(right).0;
+    left_clean == right_clean || left_clean == right || right_clean == left
+}
+
+fn merge_korean_translations(
+    pairs: &[(String, String, String)],
+) -> Result<Option<CatalogPayload>, String> {
+    cache::mutate_catalog(|latest| {
+        let by_id: std::collections::HashMap<&str, (&str, &str)> = pairs
+            .iter()
+            .map(|(id, source, ko)| (id.as_str(), (source.as_str(), ko.as_str())))
+            .collect();
+        for addon in &mut latest.addons {
+            let Some((source, ko)) = by_id.get(addon.id.as_str()) else {
+                continue;
+            };
+            if !descriptions_match(&addon.description, source) {
+                continue;
+            }
+            let current = addon.description_ko.as_deref().unwrap_or("").trim();
+            if current.is_empty() || current.starts_with("[자동 번역") {
+                addon.description_ko = Some((*ko).to_string());
+            }
+        }
+    })
 }
 
 #[tauri::command]
@@ -133,26 +198,20 @@ async fn translate_single_addon(addon_id: String, source_text: String) -> Result
         return Ok(None);
     };
 
-    if let Ok(Some(mut payload)) = cache::load_catalog() {
-        let mut changed = false;
-        for item in &mut payload.addons {
-            if item.id == addon_id {
+    let _ = cache::mutate_catalog(|payload| {
+        if let Some(item) = payload.addons.iter_mut().find(|item| item.id == addon_id) {
+            if descriptions_match(&item.description, &source_text) {
                 item.description_ko = Some(ko.clone());
-                changed = true;
-                break;
             }
         }
-        if changed {
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
-        }
-    }
+    });
 
     Ok(Some(ko))
 }
 
 #[tauri::command]
 async fn fetch_category_popularity(category: Option<String>) -> Result<Option<CatalogPayload>, String> {
-    let mut payload = match cache::load_catalog()? {
+    let payload = match cache::load_catalog()? {
         Some(p) => p,
         None => return Ok(None),
     };
@@ -169,7 +228,7 @@ async fn fetch_category_popularity(category: Option<String>) -> Result<Option<Ca
             cat_match && a.is_github && a.github_stars.is_none() && a.github_repo.is_some()
         })
         .filter_map(|a| a.github_repo.clone())
-        .take(36)
+        .take(120)
         .collect();
 
     if missing_repos.is_empty() {
@@ -178,19 +237,19 @@ async fn fetch_category_popularity(category: Option<String>) -> Result<Option<Ca
 
     let stars_map = resolver::fetch_github_stars_batch(&missing_repos).await;
     if stars_map.is_empty() {
-        return Ok(Some(payload));
+        return Ok(cache::load_catalog()?.or(Some(payload)));
     }
 
-    for addon in &mut payload.addons {
-        if let Some(ref repo) = addon.github_repo {
-            if let Some(&stars) = stars_map.get(&repo.to_lowercase()) {
-                addon.github_stars = Some(stars);
+    let saved = cache::mutate_catalog(|latest| {
+        for addon in &mut latest.addons {
+            if let Some(ref repo) = addon.github_repo {
+                if let Some(&stars) = stars_map.get(&repo.to_lowercase()) {
+                    addon.github_stars = Some(stars);
+                }
             }
         }
-    }
-
-    let saved = cache::save_catalog(&payload.addons, &payload.source_url)?;
-    Ok(Some(saved))
+    })?;
+    Ok(saved.or(Some(payload)))
 }
 
 #[tauri::command]
@@ -219,7 +278,7 @@ async fn refresh_catalog(
         .await
         .map_err(|e| tr!("Failed to read the response body: {e}", "응답 본문 읽기 실패: {e}"))?;
 
-    let (recent_map, official_exts) = tokio::join!(
+    let (recent_map, official_result) = tokio::join!(
         async {
             match client.get(parser::DEFAULT_RECENT_URL).send().await {
                 Ok(r) if r.status().is_success() => r
@@ -230,12 +289,28 @@ async fn refresh_catalog(
                 _ => HashMap::new(),
             }
         },
-        async {
-            extensions::fetch_official_extensions()
-                .await
+        extensions::fetch_official_extensions()
+    );
+    let mut warnings = Vec::new();
+    let official_exts = match official_result {
+        Ok(items) => items,
+        Err(err) => {
+            warnings.push(tr!(
+                "Official Blender Extensions could not be loaded: {err}",
+                "공식 Blender Extensions를 불러오지 못했습니다: {err}"
+            ));
+            cache::load_catalog()
+                .ok()
+                .flatten()
+                .map(|prev| {
+                    prev.addons
+                        .into_iter()
+                        .filter(|addon| addon.platform == "Blender Extensions")
+                        .collect()
+                })
                 .unwrap_or_default()
         }
-    );
+    };
 
     let mut addons =
         parser::parse_awesome_blender_markdown(&markdown, include_all_sections.unwrap_or(false));
@@ -320,7 +395,7 @@ async fn refresh_catalog(
         addons.push(ext);
     }
 
-    cache::save_catalog(&addons, parser::DEFAULT_README_URL)
+    cache::replace_catalog(&addons, parser::DEFAULT_README_URL, warnings)
 }
 
 #[tauri::command]
@@ -329,18 +404,13 @@ async fn refresh_release_info(
     force: Option<bool>,
 ) -> Result<resolver::ReleaseRefreshBatch, String> {
     let resolved = resolver::refresh_release_info(&addons, force.unwrap_or(false)).await?;
-    if let Ok(Some(mut payload)) = cache::load_catalog() {
-        let mut changed = false;
+    let _ = cache::mutate_catalog(|payload| {
         for (id, info) in &resolved.items {
             if let Some(item) = payload.addons.iter_mut().find(|addon| addon.id == *id) {
                 item.download_info = Some(info.clone());
-                changed = true;
             }
         }
-        if changed {
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
-        }
-    }
+    });
     Ok(resolved)
 }
 
@@ -399,19 +469,11 @@ async fn check_addon_compatibility(addon: Addon) -> Result<CompatibilityInfo, St
 
     let info = resolver::check_github_compatibility(&repo).await?;
 
-    if let Ok(Some(mut payload)) = cache::load_catalog() {
-        let mut changed = false;
-        for item in &mut payload.addons {
-            if item.id == addon.id {
-                item.compatibility = Some(info.clone());
-                changed = true;
-                break;
-            }
+    let _ = cache::mutate_catalog(|payload| {
+        if let Some(item) = payload.addons.iter_mut().find(|item| item.id == addon.id) {
+            item.compatibility = Some(info.clone());
         }
-        if changed {
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
-        }
-    }
+    });
 
     Ok(info)
 }
@@ -427,7 +489,7 @@ async fn download_and_install_addon(
         Some(dl) if dl.strategy == "blender_extension" && dl.can_direct_download => dl,
         Some(dl) if dl.strategy == "github_release" => {
             // Recheck the latest release so an update does not reuse a stale cached asset.
-            resolver::resolve_addon_download(&addon).await.unwrap_or(dl)
+            resolver::resolve_addon_download(&addon).await?
         }
         _ => resolver::resolve_addon_download(&addon).await?,
     };
@@ -781,13 +843,47 @@ async fn download_language_pack(
 }
 
 #[tauri::command]
-fn is_blender_running() -> bool {
+fn is_blender_running() -> Result<bool, String> {
     blender::is_blender_running()
 }
 
 #[tauri::command]
 async fn check_app_update(repo: String) -> Result<AppUpdateInfo, String> {
     resolver::check_app_update(&repo).await
+}
+
+#[tauri::command]
+async fn download_app_update(app: AppHandle) -> Result<String, String> {
+    let settings = cache::load_settings();
+    let repo = settings
+        .release_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(resolver::DEFAULT_RELEASE_REPO);
+    let info = resolver::check_app_update(repo).await?;
+    if !info.has_update {
+        return Err(tr!(
+            "You're on the latest version, so no installer was started.",
+            "현재 최신 버전이라 설치 프로그램을 시작하지 않았습니다."
+        ));
+    }
+    let download_url = info.download_url.ok_or_else(|| {
+        tr!(
+            "This release has no installer to download.",
+            "이 릴리스에는 받을 설치 파일이 없습니다."
+        )
+    })?;
+    let asset_name = info.asset_name.unwrap_or_else(|| "ABlend-Manager-setup.exe".to_string());
+    let Some(content_hash) = info.content_hash.as_deref() else {
+        return Err(tr!(
+            "This release installer has no published SHA-256 hash, so it was not started.",
+            "이 릴리스 설치 파일에는 공개된 SHA-256 해시가 없어 실행하지 않았습니다."
+        ));
+    };
+    let message = resolver::download_app_update(&download_url, &asset_name, content_hash).await?;
+    app.exit(0);
+    Ok(message)
 }
 
 #[tauri::command]
@@ -808,7 +904,7 @@ async fn inspect_blender_path(path: String) -> Result<Option<BlenderInstallation
 
 #[tauri::command]
 async fn get_settings() -> Result<AppSettings, String> {
-    Ok(cache::load_settings())
+    Ok(cache::settings_for_frontend())
 }
 
 #[tauri::command]
@@ -849,6 +945,7 @@ pub fn run() {
             open_external_url,
             is_blender_running,
             check_app_update,
+            download_app_update,
             list_language_packs,
             load_language_pack,
             download_language_pack,

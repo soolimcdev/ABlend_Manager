@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::Utc;
 
@@ -96,17 +97,85 @@ fn catalog_path() -> PathBuf {
     app_data_dir().join("addons.json")
 }
 
+static CATALOG_LOCK: Mutex<()> = Mutex::new(());
+
+fn catalog_guard() -> MutexGuard<'static, ()> {
+    CATALOG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Load, change, and save the catalog while no other catalog write can land in between.
+pub fn mutate_catalog(
+    mutate: impl FnOnce(&mut CatalogPayload),
+) -> Result<Option<CatalogPayload>, String> {
+    let _guard = catalog_guard();
+    let Some(mut payload) = load_catalog_unlocked()? else {
+        return Ok(None);
+    };
+    let before_addons = payload.addons.clone();
+    let before_warnings = payload.warnings.clone();
+    let before_source = payload.source_url.clone();
+    mutate(&mut payload);
+    if payload.addons == before_addons
+        && payload.warnings == before_warnings
+        && payload.source_url == before_source
+    {
+        return Ok(Some(payload));
+    }
+    save_catalog_unlocked(&payload.addons, &payload.source_url, payload.warnings.clone()).map(Some)
+}
+
+pub fn replace_catalog(
+    addons: &[Addon],
+    source_url: &str,
+    warnings: Vec<String>,
+) -> Result<CatalogPayload, String> {
+    let _guard = catalog_guard();
+    save_catalog_unlocked(addons, source_url, warnings)
+}
+
+pub fn replace_catalog_if_missing(
+    addons: &[Addon],
+    source_url: &str,
+    warnings: Vec<String>,
+) -> Result<CatalogPayload, String> {
+    let _guard = catalog_guard();
+    if let Some(existing) = load_catalog_unlocked()? {
+        return Ok(existing);
+    }
+    save_catalog_unlocked(addons, source_url, warnings)
+}
+
 fn settings_path() -> PathBuf {
     app_data_dir().join("settings.json")
 }
 
 pub fn save_catalog(addons: &[Addon], source_url: &str) -> Result<CatalogPayload, String> {
+    save_catalog_with_warnings(addons, source_url, Vec::new())
+}
+
+pub fn save_catalog_with_warnings(
+    addons: &[Addon],
+    source_url: &str,
+    warnings: Vec<String>,
+) -> Result<CatalogPayload, String> {
+    let _guard = catalog_guard();
+    save_catalog_unlocked(addons, source_url, warnings)
+}
+
+fn save_catalog_unlocked(
+    addons: &[Addon],
+    source_url: &str,
+    warnings: Vec<String>,
+) -> Result<CatalogPayload, String> {
     let payload = CatalogPayload {
         schema_version: 1,
         updated_at: Utc::now().to_rfc3339(),
         source_url: source_url.to_string(),
         count: addons.len(),
         addons: addons.to_vec(),
+        warnings,
     };
     let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
     let path = catalog_path();
@@ -120,6 +189,11 @@ pub fn save_catalog(addons: &[Addon], source_url: &str) -> Result<CatalogPayload
 }
 
 pub fn load_catalog() -> Result<Option<CatalogPayload>, String> {
+    let _guard = catalog_guard();
+    load_catalog_unlocked()
+}
+
+fn load_catalog_unlocked() -> Result<Option<CatalogPayload>, String> {
     let path = catalog_path();
     if !path.exists() {
         return Ok(None);
@@ -130,7 +204,7 @@ pub fn load_catalog() -> Result<Option<CatalogPayload>, String> {
     Ok(Some(payload))
 }
 
-pub fn load_settings() -> AppSettings {
+fn settings_from_disk() -> AppSettings {
     let path = settings_path();
     if !path.exists() {
         return AppSettings::default();
@@ -141,10 +215,70 @@ pub fn load_settings() -> AppSettings {
         .unwrap_or_default()
 }
 
-pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
-    crate::i18n::set_language(&settings.language);
+pub fn disk_language() -> String {
+    settings_from_disk().language
+}
+
+pub fn load_settings() -> AppSettings {
+    let mut settings = settings_from_disk();
+    settings.github_token_unreadable = false;
+    if let Some(legacy) = settings
+        .github_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+    {
+        if crate::secrets::write_github_token(Some(&legacy)).is_ok() {
+            settings.github_token = None;
+            let _ = save_settings_file(&settings);
+        }
+    }
+    match crate::secrets::read_github_token() {
+        crate::secrets::TokenState::Present(token) => {
+            settings.github_token = Some(token);
+            settings.has_github_token = true;
+        }
+        crate::secrets::TokenState::Missing => {
+            if settings.github_token.as_deref().unwrap_or("").trim().is_empty() {
+                settings.github_token = None;
+                settings.has_github_token = false;
+            } else {
+                settings.has_github_token = true;
+            }
+        }
+        crate::secrets::TokenState::Unreadable => {
+            if settings
+                .github_token
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
+                settings.github_token = None;
+                settings.has_github_token = false;
+                settings.github_token_unreadable = true;
+            } else {
+                settings.has_github_token = true;
+            }
+        }
+    }
+    settings
+}
+
+pub fn settings_for_frontend() -> AppSettings {
+    let mut settings = load_settings();
+    settings.github_token = None;
+    settings
+}
+
+fn save_settings_file(settings: &AppSettings) -> Result<(), String> {
+    let mut stored = settings.clone();
+    stored.github_token = None;
+    stored.has_github_token = false;
+    stored.github_token_unreadable = false;
     let path = settings_path();
-    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, &json).map_err(|e| tr!("Failed to write temporary settings file: {e}", "설정 임시 파일 쓰기 실패: {e}"))?;
     if fs::rename(&tmp, &path).is_err() {
@@ -152,6 +286,16 @@ pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
         fs::write(&path, &json).map_err(|e| tr!("Failed to save settings: {e}", "설정 저장 실패: {e}"))?;
     }
     Ok(())
+}
+
+pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    crate::i18n::set_language(&settings.language);
+    match settings.github_token.as_deref().map(str::trim) {
+        Some("") => crate::secrets::write_github_token(None)?,
+        Some(token) => crate::secrets::write_github_token(Some(token))?,
+        None => {}
+    }
+    save_settings_file(settings)
 }
 
 

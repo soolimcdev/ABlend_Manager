@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadInfo {
     pub strategy: String, // "github_release" | "github_branch" | "external" | "blender_extension"
@@ -17,7 +17,7 @@ pub struct DownloadInfo {
     pub content_hash: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompatibilityInfo {
     pub min_blender_version: Option<String>,
@@ -36,7 +36,7 @@ pub struct ReleaseNotes {
     pub html_url: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Addon {
     pub id: String,
@@ -74,6 +74,8 @@ pub struct CatalogPayload {
     pub source_url: String,
     pub count: usize,
     pub addons: Vec<Addon>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +159,12 @@ pub struct AppUpdateInfo {
     pub release_url: Option<String>,
     pub notes: Option<String>,
     pub message: String,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub asset_name: Option<String>,
+    #[serde(default)]
+    pub content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -200,12 +208,16 @@ pub struct AppSettings {
     pub manual_blenders: Vec<BlenderInstallation>,
     pub selected_blender_path: Option<String>,
     pub download_dir: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub prefer_korean: bool,
     #[serde(default)]
     pub favorites: Vec<String>,
     #[serde(default)]
     pub github_token: Option<String>,
+    #[serde(default)]
+    pub has_github_token: bool,
+    #[serde(default)]
+    pub github_token_unreadable: bool,
     #[serde(default)]
     pub seen_recent_ids: Vec<String>,
     #[serde(default)]
@@ -230,10 +242,6 @@ pub struct AppSettings {
     pub language: String,
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_lang_en() -> String {
     "en".to_string()
 }
@@ -247,6 +255,8 @@ impl Default for AppSettings {
             prefer_korean: false,
             favorites: Vec::new(),
             github_token: None,
+            has_github_token: false,
+            github_token_unreadable: false,
             seen_recent_ids: Vec::new(),
             theme: Some("light".to_string()),
             collections: HashMap::new(),

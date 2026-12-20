@@ -14,6 +14,7 @@ import {
   ALL_CATEGORIES_KEY,
   computeCategoryCounts,
   filterAndSortAddons,
+  compareVersions,
   findInstalledAddon,
   hasAvailableUpdate,
 } from "./lib/catalogFilter";
@@ -111,6 +112,8 @@ export default function App() {
     preferKorean: false,
     favorites: [],
     githubToken: null,
+    hasGithubToken: false,
+    githubTokenUnreadable: false,
     seenRecentIds: [],
     theme: "light",
     collections: {},
@@ -126,6 +129,7 @@ export default function App() {
 
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
+  const settingsLoaded = useRef(false);
 
   const [syncing, setSyncing] = useState<boolean>(false);
   const [batchInstalling, setBatchInstalling] = useState<boolean>(false);
@@ -288,6 +292,7 @@ export default function App() {
       recentOnly: railTab === "recent",
       favoriteIds,
       sortMode,
+      translatedDescriptions: activeLangPack,
     });
     let out = base;
     if (railTab === "favorites" && selectedCollection) {
@@ -306,6 +311,7 @@ export default function App() {
     settings.collections,
     favoriteIds,
     sortMode,
+    activeLangPack,
   ]);
 
   const showShowcase =
@@ -385,9 +391,11 @@ export default function App() {
   );
 
   async function persistSettings(next: AppSettings) {
-    settingsRef.current = next;
-    setSettings(next);
-    await updateSettings(next);
+    if (!settingsLoaded.current) return;
+    const safe = { ...next, githubToken: null };
+    settingsRef.current = safe;
+    setSettings(safe);
+    await updateSettings(safe);
   }
 
   async function recordHistory(
@@ -423,7 +431,18 @@ export default function App() {
   }
 
   async function blenderClosedOrWarn(): Promise<boolean> {
-    if (!(await isBlenderRunning())) return true;
+    try {
+      if (!(await isBlenderRunning())) return true;
+    } catch (err) {
+      const warn = tr(
+        activeLang,
+        `Could not check whether Blender is running: ${String(err)}`,
+        `블렌더 실행 여부를 확인하지 못했습니다: ${String(err)}`
+      );
+      setStatusMessage(warn);
+      setDetailStatus(warn);
+      return false;
+    }
     const warn = tr(
       activeLang,
       "Blender is running. Close Blender, then try again.",
@@ -533,6 +552,7 @@ export default function App() {
         setUpdatedAt(catalog.updatedAt);
         settingsRef.current = loadedSettings;
         setSettings(loadedSettings);
+        settingsLoaded.current = true;
         // This effect's closure still holds the pre-load activeLang, so use the loaded one.
         const startLang = loadedSettings.language || "en";
         setCurrentLanguage(startLang);
@@ -556,27 +576,38 @@ export default function App() {
             fetchedPopCategories.current.clear();
       releaseLookupIds.current.clear();
       releaseLookupPaused.current = false;
-      setAddons(live.addons);
+            setAddons(live.addons);
       void syncInstalledReleaseInfo(installedAddonsRef.current, true);
             setUpdatedAt(live.updatedAt);
+            if (live.warnings?.length) setStatusMessage(live.warnings.join(" "));
             const remainKo = live.addons.filter(
               (a) => a.description && !a.descriptionKo
             ).length;
-            if (loadedSettings.preferKorean && remainKo > 0) {
+            if (startLang === "ko" && remainKo > 0) {
               setStatusMessage(
                 tr(startLang, `Loaded ${live.count} add-ons. Translating ${remainKo} into Korean, including official extensions...`, `전체 ${live.count}개 로드 완료, 공식 확장 포함 ${remainKo}개 한국어 번역 중...`)
               );
-              void translateMissingAddons().then((translated) => {
-                if (translated) {
-                  setAddons(translated.addons);
-                  setUpdatedAt(translated.updatedAt);
+              void translateMissingAddons()
+                .then((translated) => {
+                  if (translated) {
+                    setAddons(translated.addons);
+                    setUpdatedAt(translated.updatedAt);
+                    setStatusMessage(
+                      tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                    );
+                  }
+                })
+                .catch((err) => {
                   setStatusMessage(
-                    tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                    tr(startLang, `Korean translation failed: ${String(err)}`, `한국어 번역 실패: ${String(err)}`)
                   );
-                }
-              });
+                });
             } else {
-              setStatusMessage(tr(startLang, `Synced ${live.count} add-ons`, `총 ${live.count}개 애드온 동기화 완료`));
+              setStatusMessage(
+                live.warnings?.length
+                  ? live.warnings.join(" ")
+                  : tr(startLang, `Synced ${live.count} add-ons`, `총 ${live.count}개 애드온 동기화 완료`)
+              );
             }
           } catch {
             setStatusMessage(
@@ -590,23 +621,42 @@ export default function App() {
             (a) => a.description && !a.descriptionKo
           ).length;
 
-          if (loadedSettings.preferKorean && missingKo > 0) {
+          if (startLang === "ko" && missingKo > 0) {
             setStatusMessage(
               tr(startLang, `Loaded ${catalog.addons.length} add-ons. Translating ${missingKo} into Korean, including official extensions...`, `총 ${catalog.addons.length}개 로드됨 — 공식 확장 포함 ${missingKo}개 한국어 번역 중...`)
             );
-            void translateMissingAddons().then((translated) => {
-              if (translated) {
-                setAddons(translated.addons);
-                setUpdatedAt(translated.updatedAt);
+            void translateMissingAddons()
+              .then((translated) => {
+                if (translated) {
+                  setAddons(translated.addons);
+                  setUpdatedAt(translated.updatedAt);
+                  setStatusMessage(
+                    tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                  );
+                }
+              })
+              .catch((err) => {
                 setStatusMessage(
-                  tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                  tr(startLang, `Korean translation failed: ${String(err)}`, `한국어 번역 실패: ${String(err)}`)
                 );
-              }
-            });
+              });
           } else {
             setStatusMessage(
               tr(startLang, `Loaded ${catalog.addons.length} add-ons. Drag a .zip file onto the window to install it right away.`, `총 ${catalog.addons.length}개 애드온 로드 완료. .zip 파일을 창에 끌어다 놓아 바로 설치할 수 있습니다.`)
             );
+          }
+          if (catalog.warnings?.length) setStatusMessage(catalog.warnings.join(" "));
+          const cacheAgeMs = Date.now() - Date.parse(catalog.updatedAt);
+          if (Number.isFinite(cacheAgeMs) && cacheAgeMs > 12 * 60 * 60 * 1000) {
+            setSyncing(true);
+            void refreshCatalog(false)
+              .then((payload) => {
+                setAddons(payload.addons);
+                setUpdatedAt(payload.updatedAt);
+                if (payload.warnings?.length) setStatusMessage(payload.warnings.join(" "));
+              })
+              .catch(() => {})
+              .finally(() => setSyncing(false));
           }
         }
       } catch (err) {
@@ -696,7 +746,7 @@ export default function App() {
     if (!selectedAddon) return;
     let cancelled = false;
 
-    if (settingsRef.current.preferKorean && !selectedAddon.descriptionKo && selectedAddon.description.trim()) {
+    if (settingsRef.current.language === "ko" && !selectedAddon.descriptionKo && selectedAddon.description.trim()) {
       translateSingleAddon(selectedAddon.id, selectedAddon.description)
         .then((ko) => {
           if (!cancelled && ko) {
@@ -806,7 +856,13 @@ export default function App() {
       );
       return;
     }
+    if (batchInstalling || updatingAll || busyMessage !== null) {
+      setStatusMessage(tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."));
+      return;
+    }
     if (!(await blenderClosedOrWarn())) return;
+    setBusyMessage(tr(activeLang, "Installing dropped ZIP files...", "드롭한 ZIP 파일을 설치하는 중..."));
+    try {
 
     const qItems: TaskQueueItem[] = zipPaths.map((zp, idx) => ({
       id: `drop-${Date.now()}-${idx}`,
@@ -852,15 +908,24 @@ export default function App() {
         setStatusMessage(tr(activeLang, `ZIP install error: ${String(err)}`, `ZIP 설치 오류:${String(err)}`));
       }
     }
-    if (okCount > 0) {
-      await refreshInstalledList(blender);
-      setStatusMessage(
-        tr(activeLang, `Installed ${okCount}/${zipPaths.length} ZIPs in Blender ${blender.version}`, `ZIP ${okCount}/${zipPaths.length}개 Blender ${blender.version}에 설치 완료`)
-      );
+      if (okCount > 0) {
+        await refreshInstalledList(blender);
+        setStatusMessage(
+          tr(activeLang, `Installed ${okCount}/${zipPaths.length} ZIPs in Blender ${blender.version}`, `ZIP ${okCount}/${zipPaths.length}개 Blender ${blender.version}에 설치 완료`)
+        );
+      }
+    } finally {
+      setBusyMessage(null);
     }
   }
 
   async function handleInstallLocalZipPath(zipPath: string): Promise<ActionResult> {
+    if (batchInstalling || updatingAll || busyMessage !== null) {
+      return {
+        ok: false,
+        message: tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."),
+      };
+    }
     if (!activeBlender) {
       return {
         ok: false,
@@ -870,9 +935,10 @@ export default function App() {
     if (!(await blenderClosedOrWarn())) {
       return {
         ok: false,
-        message: tr(activeLang, "Blender is running. Close Blender, then try again.", "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요."),
+        message: tr(activeLang, "Blender must be closed before this ZIP can be installed.", "이 ZIP을 설치하려면 블렌더를 종료해야 합니다."),
       };
     }
+    setBusyMessage(tr(activeLang, "Installing the selected ZIP...", "선택한 ZIP을 설치하는 중..."));
     try {
       const res = await installLocalZip(activeBlender, zipPath);
       if (res.success) {
@@ -884,6 +950,8 @@ export default function App() {
       return { ok: res.success, message: res.message };
     } catch (err) {
       return { ok: false, message: tr(activeLang, `Install failed: ${String(err)}`, `설치 실패: ${String(err)}`) };
+    } finally {
+      setBusyMessage(null);
     }
   }
 
@@ -1242,6 +1310,7 @@ export default function App() {
   }
 
   async function handleRefresh() {
+    if (syncing) return;
     setSyncing(true);
     setStatusMessage(tr(activeLang, "Loading the latest list, RECENT.md and official extensions from GitHub...", "GitHub에서 최신 목록, RECENT.md 및 공식 확장을 불러오는 중..."));
     try {
@@ -1251,26 +1320,41 @@ export default function App() {
       releaseLookupPaused.current = false;
       setAddons(payload.addons);
       void syncInstalledReleaseInfo(installedAddonsRef.current, true);
+      if (payload.warnings?.length) {
+        setStatusMessage(payload.warnings.join(" "));
+      }
       setUpdatedAt(payload.updatedAt);
       const remainKo = payload.addons.filter(
         (a) => a.description && !a.descriptionKo
       ).length;
       // Same rule as startup: only translate into Korean when Korean is the app language.
-      if (settingsRef.current.preferKorean && remainKo > 0) {
+      if (settingsRef.current.language === "ko" && remainKo > 0) {
         setStatusMessage(
           tr(activeLang, `Refreshed (${payload.count} add-ons). Translating ${remainKo} into Korean, including official extensions...`, `새로고침 완료(총 ${payload.count}개), 공식 확장 포함 ${remainKo}개 한국어 번역 중...`)
         );
-        void translateMissingAddons().then((translated) => {
-          if (translated) {
-            setAddons(translated.addons);
-            setUpdatedAt(translated.updatedAt);
+        void translateMissingAddons()
+          .then((translated) => {
+            if (translated) {
+              setAddons(translated.addons);
+              setUpdatedAt(translated.updatedAt);
+              setStatusMessage(
+                payload.warnings?.length
+                  ? payload.warnings.join(" ")
+                  : tr(activeLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+              );
+            }
+          })
+          .catch((err) => {
             setStatusMessage(
-              tr(activeLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+              tr(activeLang, `Korean translation failed: ${String(err)}`, `한국어 번역 실패: ${String(err)}`)
             );
-          }
-        });
+          });
       } else {
-        setStatusMessage(tr(activeLang, `Refreshed: ${payload.count} add-ons`, `새로고침 완료: 총 ${payload.count}개 애드온`));
+        setStatusMessage(
+          payload.warnings?.length
+            ? payload.warnings.join(" ")
+            : tr(activeLang, `Refreshed: ${payload.count} add-ons`, `새로고침 완료: 총 ${payload.count}개 애드온`)
+        );
       }
     } catch (err) {
       setStatusMessage(tr(activeLang, `Refresh failed: ${String(err)}`, `새로고침 실패: ${String(err)}`));
@@ -1335,6 +1419,22 @@ export default function App() {
     if (autoInstall && !activeBlender) {
       setDetailStatus(
         tr(activeLang, "No Blender version is set to install into. Add a path under Settings on the left.", "설치할 블렌더 버전이 설정되지 않았습니다. 왼쪽 '설정'에서 경로를 추가해 주세요.")
+      );
+      return;
+    }
+    const minVersion = addon.compatibility?.minBlenderVersion;
+    if (
+      autoInstall &&
+      activeBlender &&
+      minVersion &&
+      compareVersions(activeBlender.version, minVersion) < 0
+    ) {
+      setDetailStatus(
+        tr(
+          activeLang,
+          `This add-on requires Blender ${minVersion}. The selected Blender is ${activeBlender.version}.`,
+          `이 애드온은 Blender ${minVersion} 이상이 필요합니다. 선택한 Blender는 ${activeBlender.version}입니다.`
+        )
       );
       return;
     }
@@ -1593,7 +1693,7 @@ export default function App() {
           recentCount={unseenRecentCount}
           updateCount={addonUpdates.length}
           blenderCount={combinedBlenders.length}
-          hasGithubToken={Boolean(settings.githubToken)}
+          hasGithubToken={Boolean(settings.hasGithubToken)}
           hasActiveBlender={activeBlender !== null}
           batchInstalling={batchInstalling}
           onOpenInstalled={() => {
@@ -1943,20 +2043,40 @@ export default function App() {
             installedEnabled={selectedInstalled?.enabled ?? false}
             onToggleInstalled={async (mod, enable) => {
               if (!activeBlender) return;
+              if (batchInstalling || updatingAll || busyMessage !== null) {
+                setDetailStatus(tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."));
+                return;
+              }
               if (!(await blenderClosedOrWarn())) return;
-              const msg = await toggleInstalledAddon(activeBlender, mod, enable);
-              setStatusMessage(msg);
-              setDetailStatus(msg);
-              await refreshInstalledList(activeBlender);
+              try {
+                const msg = await toggleInstalledAddon(activeBlender, mod, enable);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+                await refreshInstalledList(activeBlender);
+              } catch (err) {
+                const msg = tr(activeLang, `Could not change the add-on: ${String(err)}`, `애드온 상태를 바꾸지 못했습니다: ${String(err)}`);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+              }
             }}
             onRemoveInstalled={async (mod) => {
               if (!activeBlender) return;
+              if (batchInstalling || updatingAll || busyMessage !== null) {
+                setDetailStatus(tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."));
+                return;
+              }
               if (!(await blenderClosedOrWarn())) return;
-              const msg = await removeInstalledAddon(activeBlender, mod);
-              setStatusMessage(msg);
-              setDetailStatus(msg);
-              await recordHistory("remove", mod, msg);
-              await refreshInstalledList(activeBlender);
+              try {
+                const msg = await removeInstalledAddon(activeBlender, mod);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+                await recordHistory("remove", mod, msg);
+                await refreshInstalledList(activeBlender);
+              } catch (err) {
+                const msg = tr(activeLang, `Could not remove the add-on: ${String(err)}`, `애드온을 삭제하지 못했습니다: ${String(err)}`);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+              }
             }}
             previewImages={selectedAddon ? previewCache[selectedAddon.id] ?? [] : []}
             loadingPreviews={
@@ -2024,7 +2144,8 @@ export default function App() {
         activeBlender={activeBlender}
         detected={detectedBlenders}
         manual={settings.manualBlenders}
-        githubToken={settings.githubToken ?? ""}
+        githubToken={settings.hasGithubToken ? "saved" : ""}
+        githubTokenUnreadable={Boolean(settings.githubTokenUnreadable)}
         customAddons={settings.customAddons ?? []}
         language={settings.language || "en"}
         languagePacks={languagePacks}
@@ -2038,10 +2159,23 @@ export default function App() {
         onCheckAppUpdate={checkAppUpdate}
         onOpenExternal={(url) => void openExternalUrl(url)}
         onSaveGithubToken={async (token) => {
-          await persistSettings({
+          if (!settingsLoaded.current) {
+            throw new Error(
+              tr(
+                activeLang,
+                "Settings are still loading. Try again in a moment.",
+                "설정을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요."
+              )
+            );
+          }
+          await updateSettings({
             ...settingsRef.current,
-            githubToken: token || null,
+            githubToken: token,
+            hasGithubToken: token.trim() ? true : false,
           });
+          const loaded = await getSettings();
+          settingsRef.current = loaded;
+          setSettings(loaded);
           fetchedPopCategories.current.clear();
         }}
         onAddManualPath={handleAddManualBlender}

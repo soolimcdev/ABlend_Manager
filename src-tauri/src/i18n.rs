@@ -15,7 +15,7 @@ pub fn set_language(lang: &str) {
 
 pub fn is_korean() -> bool {
     INIT.call_once(|| {
-        let lang = crate::cache::load_settings().language;
+        let lang = crate::cache::disk_language();
         KOREAN.store(lang.trim().eq_ignore_ascii_case("ko"), Ordering::Relaxed);
     });
     KOREAN.load(Ordering::Relaxed)

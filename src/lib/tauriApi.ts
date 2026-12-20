@@ -303,15 +303,24 @@ export async function openExternalUrl(url: string): Promise<void> {
 export async function checkAppUpdate(repo: string): Promise<AppUpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.0.0",
+      currentVersion: "1.1.0",
       latestVersion: null,
       hasUpdate: false,
       releaseUrl: null,
       notes: null,
       message: tr(currentLanguage(), "GitHub releases are checked when running in the desktop app.", "데스크톱 앱에서 실행 시 GitHub 릴리즈를 확인합니다."),
+      downloadUrl: null,
+      assetName: null,
     };
   }
   return invoke<AppUpdateInfo>("check_app_update", { repo });
+}
+
+export async function downloadAppUpdate(): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error(tr(currentLanguage(), "App updates only work in the desktop app.", "데스크톱 앱에서만 업데이트를 설치할 수 있습니다."));
+  }
+  return invoke<string>("download_app_update");
 }
 
 export async function detectBlenders(): Promise<BlenderInstallation[]> {
@@ -346,13 +355,17 @@ export async function getSettings(): Promise<AppSettings> {
       releaseRepo: null,
       onboardingCompleted: false,
       language: "en",
+      hasGithubToken: false,
+      githubTokenUnreadable: false,
     };
   }
   const loaded = await invoke<AppSettings>("get_settings");
   return {
     ...loaded,
     favorites: loaded.favorites ?? [],
-    githubToken: loaded.githubToken ?? null,
+    githubToken: null,
+    hasGithubToken: Boolean(loaded.hasGithubToken),
+    githubTokenUnreadable: Boolean(loaded.githubTokenUnreadable),
     seenRecentIds: loaded.seenRecentIds ?? [],
     theme: loaded.theme === "dark" ? "dark" : "light",
     collections: loaded.collections ?? {},
@@ -461,9 +474,5 @@ export async function listenLangPackEntries(
 
 export async function isBlenderRunning(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
-  try {
-    return await invoke<boolean>("is_blender_running");
-  } catch {
-    return false;
-  }
+  return invoke<boolean>("is_blender_running");
 }
