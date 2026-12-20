@@ -160,6 +160,11 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
     }
 }
 
+fn descriptions_match(left: &str, right: &str) -> bool {
+    left == right
+        || parser::sanitize_description_text(left).0 == parser::sanitize_description_text(right).0
+}
+
 fn merge_korean_translations(
     pairs: &[(String, String, String)],
 ) -> Result<Option<CatalogPayload>, String> {
@@ -172,7 +177,7 @@ fn merge_korean_translations(
             let Some((source, ko)) = by_id.get(addon.id.as_str()) else {
                 continue;
             };
-            if addon.description != *source {
+            if !descriptions_match(&addon.description, source) {
                 continue;
             }
             let current = addon.description_ko.as_deref().unwrap_or("").trim();
@@ -191,8 +196,7 @@ async fn translate_single_addon(addon_id: String, source_text: String) -> Result
 
     let _ = cache::mutate_catalog(|payload| {
         if let Some(item) = payload.addons.iter_mut().find(|item| item.id == addon_id) {
-            let (clean, _) = parser::sanitize_description_text(&item.description);
-            if item.description == source_text || clean == source_text {
+            if descriptions_match(&item.description, &source_text) {
                 item.description_ko = Some(ko.clone());
             }
         }

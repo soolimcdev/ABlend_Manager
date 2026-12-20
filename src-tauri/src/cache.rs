@@ -113,7 +113,16 @@ pub fn mutate_catalog(
     let Some(mut payload) = load_catalog_unlocked()? else {
         return Ok(None);
     };
+    let before_addons = payload.addons.clone();
+    let before_warnings = payload.warnings.clone();
+    let before_source = payload.source_url.clone();
     mutate(&mut payload);
+    if payload.addons == before_addons
+        && payload.warnings == before_warnings
+        && payload.source_url == before_source
+    {
+        return Ok(Some(payload));
+    }
     save_catalog_unlocked(&payload.addons, &payload.source_url, payload.warnings.clone()).map(Some)
 }
 
