@@ -1,4 +1,4 @@
-import { ALL_CATEGORIES_KEY } from "./catalogFilter";
+import { ALL_CATEGORIES_KEY } from "./catalogFilter.ts";
 
 const CATEGORY_KO_MAP: Record<string, string> = {
   Modeling: "모델링",

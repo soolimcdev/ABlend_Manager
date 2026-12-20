@@ -629,14 +629,21 @@ pub async fn fetch_addon_previews(addon: &Addon) -> Result<Vec<String>, String> 
     Ok(results)
 }
 
-fn pick_best_zip_asset(assets: &[Value]) -> Option<(String, String)> {
-    let mut candidates: Vec<(String, String)> = assets
+fn asset_sha256(asset: &Value) -> Option<String> {
+    asset
+        .get("digest")
+        .and_then(|v| v.as_str())
+        .and_then(crate::integrity::normalize_sha256)
+}
+
+fn pick_best_zip_asset(assets: &[Value]) -> Option<(String, String, Option<String>)> {
+    let mut candidates: Vec<(String, String, Option<String>)> = assets
         .iter()
         .filter_map(|asset| {
             let name = asset.get("name")?.as_str()?;
             let url = asset.get("browser_download_url")?.as_str()?;
             if name.to_lowercase().ends_with(".zip") {
-                Some((name.to_string(), url.to_string()))
+                Some((name.to_string(), url.to_string(), asset_sha256(asset)))
             } else {
                 None
             }
@@ -646,7 +653,7 @@ fn pick_best_zip_asset(assets: &[Value]) -> Option<(String, String)> {
     if candidates.is_empty() {
         return None;
     }
-    candidates.sort_by_key(|(name, _)| {
+    candidates.sort_by_key(|(name, _, _)| {
         let lower = name.to_lowercase();
         let mut penalty: i32 = 0;
         if lower.contains("source") || lower.contains("src") {
@@ -658,6 +665,19 @@ fn pick_best_zip_asset(assets: &[Value]) -> Option<(String, String)> {
         (penalty, name.len())
     });
     candidates.into_iter().next()
+}
+
+async fn lookup_default_branch(client: &reqwest::Client, repo: &str) -> String {
+    let repo_url = format!("{GITHUB_API_BASE}/repos/{repo}");
+    match client.get(&repo_url).send().await {
+        Ok(r) if r.status().is_success() => r
+            .json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("default_branch")?.as_str().map(|s| s.to_string()))
+            .unwrap_or_else(|| "main".to_string()),
+        _ => "main".to_string(),
+    }
 }
 
 fn branch_fallback(repo: &str, branch: &str, note: String) -> DownloadInfo {
@@ -706,9 +726,10 @@ pub async fn resolve_addon_download(addon: &Addon) -> Result<DownloadInfo, Strin
     let resp = match client.get(&latest_url).send().await {
         Ok(r) => r,
         Err(err) => {
+            let branch = lookup_default_branch(&client, &repo).await;
             return Ok(branch_fallback(
                 &repo,
-                "main",
+                &branch,
                 tr!("GitHub API unavailable ({err}); using the default-branch ZIP", "GitHub API 연결 실패({err}), 기본 브랜치 ZIP 사용"),
             ));
         }
@@ -723,7 +744,7 @@ pub async fn resolve_addon_download(addon: &Addon) -> Result<DownloadInfo, Strin
             .map(|s| s.to_string());
 
         if let Some(assets) = data.get("assets").and_then(|v| v.as_array()) {
-            if let Some((asset_name, download_url)) = pick_best_zip_asset(assets) {
+            if let Some((asset_name, download_url, content_hash)) = pick_best_zip_asset(assets) {
                 return Ok(DownloadInfo {
                     strategy: "github_release".to_string(),
                     download_url,
@@ -736,7 +757,7 @@ pub async fn resolve_addon_download(addon: &Addon) -> Result<DownloadInfo, Strin
                         "Direct ZIP link for the latest GitHub release ({})", "GitHub 최신 릴리즈({}) ZIP 직링크",
                         tag.as_deref().unwrap_or("latest")
                     ),
-                    content_hash: None,
+                    content_hash,
                 });
             }
         }
@@ -759,23 +780,15 @@ pub async fn resolve_addon_download(addon: &Addon) -> Result<DownloadInfo, Strin
             });
         }
     } else if resp.status().as_u16() == 403 {
+        let branch = lookup_default_branch(&client, &repo).await;
         return Ok(branch_fallback(
             &repo,
-            "main",
+            &branch,
             tr!("GitHub API rate limit reached; adding a token in Settings is recommended (using the default-branch ZIP)", "GitHub API 요청 한도 초과 — 설정에서 GitHub 토큰 입력 권장 (기본 브랜치 ZIP 사용)"),
         ));
     }
 
-    let repo_url = format!("{GITHUB_API_BASE}/repos/{repo}");
-    let default_branch = match client.get(&repo_url).send().await {
-        Ok(r) if r.status().is_success() => r
-            .json::<Value>()
-            .await
-            .ok()
-            .and_then(|v| v.get("default_branch")?.as_str().map(|s| s.to_string()))
-            .unwrap_or_else(|| "main".to_string()),
-        _ => "main".to_string(),
-    };
+    let default_branch = lookup_default_branch(&client, &repo).await;
 
     Ok(branch_fallback(
         &repo,
@@ -1024,6 +1037,7 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
             message: tr!("Current version v{current}. This repository has no published releases yet.", "현재 v{current} — 해당 저장소에 아직 등록된 공식 릴리즈가 없습니다."),
             download_url: None,
             asset_name: None,
+            content_hash: None,
         });
     }
     if !resp.status().is_success() {
@@ -1058,10 +1072,14 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
                 let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
                 let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else { continue };
                 let lower = name.to_lowercase();
+                let digest = asset
+                    .get("digest")
+                    .and_then(|v| v.as_str())
+                    .and_then(crate::integrity::normalize_sha256);
                 if lower.ends_with("-setup.exe") {
-                    setup = Some((name.to_string(), url.to_string()));
+                    setup = Some((name.to_string(), url.to_string(), digest));
                 } else if lower.ends_with(".msi") {
-                    msi = Some((name.to_string(), url.to_string()));
+                    msi = Some((name.to_string(), url.to_string(), digest));
                 }
             }
             setup.or(msi)
@@ -1081,12 +1099,17 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
         release_url: Some(html_url),
         notes,
         message,
-        download_url: installer.as_ref().map(|(_, url)| url.clone()),
-        asset_name: installer.map(|(name, _)| name),
+        download_url: installer.as_ref().map(|(_, url, _)| url.clone()),
+        asset_name: installer.as_ref().map(|(name, _, _)| name.clone()),
+        content_hash: installer.and_then(|(_, _, digest)| digest),
     })
 }
 
-pub async fn download_app_update(download_url: &str, asset_name: &str) -> Result<String, String> {
+pub async fn download_app_update(
+    download_url: &str,
+    asset_name: &str,
+    expected_hash: &str,
+) -> Result<String, String> {
     let parsed = Url::parse(download_url).map_err(|_| {
         tr!(
             "The update download URL is not valid.",
@@ -1134,6 +1157,10 @@ pub async fn download_app_update(download_url: &str, asset_name: &str) -> Result
     tokio::fs::write(&target, &bytes)
         .await
         .map_err(|e| tr!("Failed to save the update installer: {e}", "업데이트 설치 파일을 저장하지 못했습니다: {e}"))?;
+    if let Err(err) = crate::integrity::verify_file_sha256(&target, expected_hash) {
+        let _ = tokio::fs::remove_file(&target).await;
+        return Err(err);
+    }
     if lower_name.ends_with(".msi") {
         std::process::Command::new("msiexec")
             .args(["/i", &target.to_string_lossy()])

@@ -489,7 +489,7 @@ async fn download_and_install_addon(
         Some(dl) if dl.strategy == "blender_extension" && dl.can_direct_download => dl,
         Some(dl) if dl.strategy == "github_release" => {
             // Recheck the latest release so an update does not reuse a stale cached asset.
-            resolver::resolve_addon_download(&addon).await.unwrap_or(dl)
+            resolver::resolve_addon_download(&addon).await?
         }
         _ => resolver::resolve_addon_download(&addon).await?,
     };
@@ -843,7 +843,7 @@ async fn download_language_pack(
 }
 
 #[tauri::command]
-fn is_blender_running() -> bool {
+fn is_blender_running() -> Result<bool, String> {
     blender::is_blender_running()
 }
 
@@ -875,7 +875,13 @@ async fn download_app_update(app: AppHandle) -> Result<String, String> {
         )
     })?;
     let asset_name = info.asset_name.unwrap_or_else(|| "ABlend-Manager-setup.exe".to_string());
-    let message = resolver::download_app_update(&download_url, &asset_name).await?;
+    let Some(content_hash) = info.content_hash.as_deref() else {
+        return Err(tr!(
+            "This release installer has no published SHA-256 hash, so it was not started.",
+            "이 릴리스 설치 파일에는 공개된 SHA-256 해시가 없어 실행하지 않았습니다."
+        ));
+    };
+    let message = resolver::download_app_update(&download_url, &asset_name, content_hash).await?;
     app.exit(0);
     Ok(message)
 }

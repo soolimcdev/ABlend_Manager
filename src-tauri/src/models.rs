@@ -163,6 +163,8 @@ pub struct AppUpdateInfo {
     pub download_url: Option<String>,
     #[serde(default)]
     pub asset_name: Option<String>,
+    #[serde(default)]
+    pub content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -206,7 +208,7 @@ pub struct AppSettings {
     pub manual_blenders: Vec<BlenderInstallation>,
     pub selected_blender_path: Option<String>,
     pub download_dir: Option<String>,
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub prefer_korean: bool,
     #[serde(default)]
     pub favorites: Vec<String>,
@@ -238,10 +240,6 @@ pub struct AppSettings {
     pub onboarding_completed: bool,
     #[serde(default = "default_lang_en")]
     pub language: String,
-}
-
-fn default_true() -> bool {
-    true
 }
 
 fn default_lang_en() -> String {

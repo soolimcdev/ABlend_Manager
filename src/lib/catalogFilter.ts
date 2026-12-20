@@ -1,5 +1,5 @@
 import type { Addon, InstalledAddon, SortMode } from "../types";
-import { getCategoryKorean } from "./categoryLabels";
+import { getCategoryKorean } from "./categoryLabels.ts";
 
 export const ALL_CATEGORIES_KEY = "__ALL__";
 

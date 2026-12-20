@@ -303,7 +303,7 @@ export async function openExternalUrl(url: string): Promise<void> {
 export async function checkAppUpdate(repo: string): Promise<AppUpdateInfo> {
   if (!isTauriRuntime()) {
     return {
-      currentVersion: "1.0.0",
+      currentVersion: "1.1.0",
       latestVersion: null,
       hasUpdate: false,
       releaseUrl: null,
@@ -474,9 +474,5 @@ export async function listenLangPackEntries(
 
 export async function isBlenderRunning(): Promise<boolean> {
   if (!isTauriRuntime()) return false;
-  try {
-    return await invoke<boolean>("is_blender_running");
-  } catch {
-    return false;
-  }
+  return invoke<boolean>("is_blender_running");
 }

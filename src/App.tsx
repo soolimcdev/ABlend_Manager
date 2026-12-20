@@ -14,6 +14,7 @@ import {
   ALL_CATEGORIES_KEY,
   computeCategoryCounts,
   filterAndSortAddons,
+  compareVersions,
   findInstalledAddon,
   hasAvailableUpdate,
 } from "./lib/catalogFilter";
@@ -430,7 +431,18 @@ export default function App() {
   }
 
   async function blenderClosedOrWarn(): Promise<boolean> {
-    if (!(await isBlenderRunning())) return true;
+    try {
+      if (!(await isBlenderRunning())) return true;
+    } catch (err) {
+      const warn = tr(
+        activeLang,
+        `Could not check whether Blender is running: ${String(err)}`,
+        `블렌더 실행 여부를 확인하지 못했습니다: ${String(err)}`
+      );
+      setStatusMessage(warn);
+      setDetailStatus(warn);
+      return false;
+    }
     const warn = tr(
       activeLang,
       "Blender is running. Close Blender, then try again.",
@@ -844,7 +856,13 @@ export default function App() {
       );
       return;
     }
+    if (batchInstalling || updatingAll || busyMessage !== null) {
+      setStatusMessage(tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."));
+      return;
+    }
     if (!(await blenderClosedOrWarn())) return;
+    setBusyMessage(tr(activeLang, "Installing dropped ZIP files...", "드롭한 ZIP 파일을 설치하는 중..."));
+    try {
 
     const qItems: TaskQueueItem[] = zipPaths.map((zp, idx) => ({
       id: `drop-${Date.now()}-${idx}`,
@@ -890,15 +908,24 @@ export default function App() {
         setStatusMessage(tr(activeLang, `ZIP install error: ${String(err)}`, `ZIP 설치 오류:${String(err)}`));
       }
     }
-    if (okCount > 0) {
-      await refreshInstalledList(blender);
-      setStatusMessage(
-        tr(activeLang, `Installed ${okCount}/${zipPaths.length} ZIPs in Blender ${blender.version}`, `ZIP ${okCount}/${zipPaths.length}개 Blender ${blender.version}에 설치 완료`)
-      );
+      if (okCount > 0) {
+        await refreshInstalledList(blender);
+        setStatusMessage(
+          tr(activeLang, `Installed ${okCount}/${zipPaths.length} ZIPs in Blender ${blender.version}`, `ZIP ${okCount}/${zipPaths.length}개 Blender ${blender.version}에 설치 완료`)
+        );
+      }
+    } finally {
+      setBusyMessage(null);
     }
   }
 
   async function handleInstallLocalZipPath(zipPath: string): Promise<ActionResult> {
+    if (batchInstalling || updatingAll || busyMessage !== null) {
+      return {
+        ok: false,
+        message: tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."),
+      };
+    }
     if (!activeBlender) {
       return {
         ok: false,
@@ -1389,6 +1416,22 @@ export default function App() {
     if (autoInstall && !activeBlender) {
       setDetailStatus(
         tr(activeLang, "No Blender version is set to install into. Add a path under Settings on the left.", "설치할 블렌더 버전이 설정되지 않았습니다. 왼쪽 '설정'에서 경로를 추가해 주세요.")
+      );
+      return;
+    }
+    const minVersion = addon.compatibility?.minBlenderVersion;
+    if (
+      autoInstall &&
+      activeBlender &&
+      minVersion &&
+      compareVersions(activeBlender.version, minVersion) < 0
+    ) {
+      setDetailStatus(
+        tr(
+          activeLang,
+          `This add-on requires Blender ${minVersion}. The selected Blender is ${activeBlender.version}.`,
+          `이 애드온은 Blender ${minVersion} 이상이 필요합니다. 선택한 Blender는 ${activeBlender.version}입니다.`
+        )
       );
       return;
     }
@@ -1997,20 +2040,40 @@ export default function App() {
             installedEnabled={selectedInstalled?.enabled ?? false}
             onToggleInstalled={async (mod, enable) => {
               if (!activeBlender) return;
+              if (batchInstalling || updatingAll || busyMessage !== null) {
+                setDetailStatus(tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."));
+                return;
+              }
               if (!(await blenderClosedOrWarn())) return;
-              const msg = await toggleInstalledAddon(activeBlender, mod, enable);
-              setStatusMessage(msg);
-              setDetailStatus(msg);
-              await refreshInstalledList(activeBlender);
+              try {
+                const msg = await toggleInstalledAddon(activeBlender, mod, enable);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+                await refreshInstalledList(activeBlender);
+              } catch (err) {
+                const msg = tr(activeLang, `Could not change the add-on: ${String(err)}`, `애드온 상태를 바꾸지 못했습니다: ${String(err)}`);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+              }
             }}
             onRemoveInstalled={async (mod) => {
               if (!activeBlender) return;
+              if (batchInstalling || updatingAll || busyMessage !== null) {
+                setDetailStatus(tr(activeLang, "Another install or update is already running.", "이미 다른 설치 또는 업데이트 작업이 진행 중입니다."));
+                return;
+              }
               if (!(await blenderClosedOrWarn())) return;
-              const msg = await removeInstalledAddon(activeBlender, mod);
-              setStatusMessage(msg);
-              setDetailStatus(msg);
-              await recordHistory("remove", mod, msg);
-              await refreshInstalledList(activeBlender);
+              try {
+                const msg = await removeInstalledAddon(activeBlender, mod);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+                await recordHistory("remove", mod, msg);
+                await refreshInstalledList(activeBlender);
+              } catch (err) {
+                const msg = tr(activeLang, `Could not remove the add-on: ${String(err)}`, `애드온을 삭제하지 못했습니다: ${String(err)}`);
+                setStatusMessage(msg);
+                setDetailStatus(msg);
+              }
             }}
             previewImages={selectedAddon ? previewCache[selectedAddon.id] ?? [] : []}
             loadingPreviews={
