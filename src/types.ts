@@ -127,6 +127,7 @@ export interface AppUpdateInfo {
   notes?: string | null;
   message: string;
   downloadUrl?: string | null;
+  contentHash?: string | null;
   assetName?: string | null;
 }
 

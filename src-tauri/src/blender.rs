@@ -1005,11 +1005,13 @@ pub fn migrate_addons_between_blenders(
         return Err(tr!("Source and target Blender versions are the same.", "원본과 대상 블렌더 버전이 같습니다."));
     }
 
-    let enabled_modules: HashSet<String> = list_installed_addons(source)?
-        .into_iter()
-        .filter(|addon| addon.enabled)
-        .map(|addon| addon.module)
-        .collect();
+    let enabled_modules: Option<HashSet<String>> = list_installed_addons(source).ok().map(|addons| {
+        addons
+            .into_iter()
+            .filter(|addon| addon.enabled)
+            .map(|addon| addon.module)
+            .collect()
+    });
     let (_, src_addons, src_exts) = query_blender_user_dirs(source)?;
     let (_, dst_addons, dst_exts) = query_blender_user_dirs(target)?;
 
@@ -1046,7 +1048,7 @@ pub fn migrate_addons_between_blenders(
                     Ok(_) => {
                         copied_count += 1;
                         let mod_name = name_str.strip_suffix(".py").unwrap_or(&name_str).to_string();
-                        if enabled_modules.contains(&mod_name) {
+                        if enabled_modules.as_ref().is_some_and(|enabled| enabled.contains(&mod_name)) {
                             modules_to_enable.push(mod_name);
                         }
                     }
@@ -1078,7 +1080,7 @@ pub fn migrate_addons_between_blenders(
                     Ok(_) => {
                         copied_count += 1;
                         let module = format!("bl_ext.user_default.{name_str}");
-                        if enabled_modules.contains(&module) {
+                        if enabled_modules.as_ref().is_some_and(|enabled| enabled.contains(&module)) {
                             modules_to_enable.push(module);
                         }
                     }
@@ -1112,7 +1114,7 @@ pub fn migrate_addons_between_blenders(
                             Ok(_) => {
                                 copied_count += 1;
                                 let module = format!("bl_ext.{repo_name}.{pkg_name}");
-                                if enabled_modules.contains(&module) {
+                                if enabled_modules.as_ref().is_some_and(|enabled| enabled.contains(&module)) {
                                     modules_to_enable.push(module);
                                 }
                             }
@@ -1292,6 +1294,39 @@ pub fn restore_blender_profile(
     }
     let (config_dir, addons_dir, ext_dir) = query_blender_user_dirs(blender)?;
     let ext_root = ext_dir.parent().map(Path::to_path_buf).unwrap_or_else(|| ext_dir.clone());
+    let file = File::open(backup_zip).map_err(|e| tr!("Failed to open backup ZIP: {e}", "백업 ZIP 열기 실패: {e}"))?;
+    let mut archive = ZipArchive::new(file).map_err(|e| tr!("Not a valid ZIP file: {e}", "유효한 ZIP 파일이 아닙니다: {e}"))?;
+
+    const MAX_RESTORE_FILES: usize = 20_000;
+    const MAX_RESTORE_BYTES: u64 = 500 * 1024 * 1024;
+    if archive.len() > MAX_RESTORE_FILES {
+        return Err(tr!("The backup ZIP has too many files (max {MAX_RESTORE_FILES}).", "백업 ZIP 파일 수가 너무 많습니다(최대 {MAX_RESTORE_FILES}개)."));
+    }
+    let mut preview_bytes: u64 = 0;
+    let mut preview_files: usize = 0;
+    let mut backup_repos: HashSet<String> = HashSet::new();
+    for i in 0..archive.len() {
+        let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+        if entry.is_dir() {
+            continue;
+        }
+        preview_bytes = preview_bytes.saturating_add(entry.size());
+        if preview_bytes > MAX_RESTORE_BYTES {
+            return Err(tr!("Stopped: the backup is larger than the 500 MB safety limit when extracted.", "백업 압축 해제 용량이 안전 상한(500 MB)을 초과하여 중단되었습니다."));
+        }
+        let name = entry.name().replace('\\', "/");
+        if name.starts_with("config/") || name.starts_with("scripts/addons/") || name.starts_with("extensions/") {
+            preview_files += 1;
+        }
+        if let Some(rest) = name.strip_prefix("extensions/") {
+            if let Some(repo) = rest.split('/').next().filter(|repo| !repo.is_empty()) {
+                backup_repos.insert(repo.to_string());
+            }
+        }
+    }
+    if preview_files == 0 {
+        return Err(tr!("No restorable Blender backup data (config / scripts / extensions) was found in the selected ZIP.", "선택한 ZIP에서 복원 가능한 블렌더 백업 데이터(config / scripts / extensions)를 찾지 못했습니다."));
+    }
     let safety_dir = backup_zip
         .parent()
         .map(Path::to_path_buf)
@@ -1304,21 +1339,22 @@ pub fn restore_blender_profile(
             removed.map_err(|e| tr!("Failed to clear the current add-ons before restore: {e}", "복원 전에 현재 애드온을 비우지 못했습니다: {e}"))?;
         }
     }
-    if ext_root.is_dir() {
-        for entry in fs::read_dir(&ext_root).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                fs::remove_dir_all(&path).map_err(|e| tr!("Failed to clear the current extensions before restore: {e}", "복원 전에 현재 확장을 비우지 못했습니다: {e}"))?;
-            }
+    let repos_to_clear: Vec<String> = if backup_repos.iter().any(|repo| repo != "user_default") {
+        fs::read_dir(&ext_root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_dir())
+            .map(|entry| entry.file_name().to_string_lossy().to_string())
+            .collect()
+    } else {
+        backup_repos.iter().cloned().collect()
+    };
+    for repo in repos_to_clear {
+        let path = ext_root.join(repo);
+        if path.is_dir() {
+            fs::remove_dir_all(&path).map_err(|e| tr!("Failed to clear the current extensions before restore: {e}", "복원 전에 현재 확장을 비우지 못했습니다: {e}"))?;
         }
-    }
-    let file = File::open(backup_zip).map_err(|e| tr!("Failed to open backup ZIP: {e}", "백업 ZIP 열기 실패: {e}"))?;
-    let mut archive = ZipArchive::new(file).map_err(|e| tr!("Not a valid ZIP file: {e}", "유효한 ZIP 파일이 아닙니다: {e}"))?;
-
-    const MAX_RESTORE_FILES: usize = 20_000;
-    const MAX_RESTORE_BYTES: u64 = 500 * 1024 * 1024;
-    if archive.len() > MAX_RESTORE_FILES {
-        return Err(tr!("The backup ZIP has too many files (max {MAX_RESTORE_FILES}).", "백업 ZIP 파일 수가 너무 많습니다(최대 {MAX_RESTORE_FILES}개)."));
     }
     let mut restored: usize = 0;
     let mut total_written: u64 = 0;
@@ -1380,11 +1416,11 @@ fn zip_has_addon_at_root(archive: &mut ZipArchive<File>) -> bool {
 }
 
 /// GitHub source archives wrap the add-on in one top folder. Strip that folder so Blender can install the ZIP.
-fn flatten_github_source_zip(zip_path: &Path) -> Result<(), String> {
+fn flatten_github_source_zip(zip_path: &Path) -> Result<PathBuf, String> {
     let file = File::open(zip_path).map_err(|e| tr!("Failed to open ZIP file: {e}", "ZIP 파일 열기 실패: {e}"))?;
     let mut archive = ZipArchive::new(file).map_err(|e| tr!("Not a valid ZIP archive: {e}", "유효한 ZIP 압축 파일이 아닙니다: {e}"))?;
     if zip_has_addon_at_root(&mut archive) {
-        return Ok(());
+        return Ok(zip_path.to_path_buf());
     }
     let mut root: Option<String> = None;
     let mut names = Vec::new();
@@ -1396,22 +1432,22 @@ fn flatten_github_source_zip(zip_path: &Path) -> Result<(), String> {
         }
         let first = name.split('/').next().unwrap_or("").to_string();
         if first.is_empty() {
-            return Ok(());
+            return Ok(zip_path.to_path_buf());
         }
         match &root {
             None => root = Some(first),
-            Some(existing) if existing != &first => return Ok(()),
+            Some(existing) if existing != &first => return Ok(zip_path.to_path_buf()),
             _ => {}
         }
         names.push(name);
     }
-    let Some(prefix) = root else { return Ok(()) };
+    let Some(prefix) = root else { return Ok(zip_path.to_path_buf()) };
     let nested_addon = names.iter().any(|name| {
         let rest = name.strip_prefix(&format!("{prefix}/")).unwrap_or(name);
         rest == "blender_manifest.toml" || rest == "__init__.py" || rest.ends_with("/__init__.py") || rest.ends_with("/blender_manifest.toml")
     });
     if !nested_addon {
-        return Ok(());
+        return Ok(zip_path.to_path_buf());
     }
     let tmp = zip_path.with_extension("flat.zip");
     {
@@ -1434,10 +1470,7 @@ fn flatten_github_source_zip(zip_path: &Path) -> Result<(), String> {
         }
         writer.finish().map_err(|e| e.to_string())?;
     }
-    fs::rename(&tmp, zip_path).or_else(|_| {
-        fs::copy(&tmp, zip_path).map(|_| ()).and_then(|_| fs::remove_file(&tmp))
-    }).map_err(|e| tr!("Failed to prepare the add-on ZIP: {e}", "애드온 ZIP을 준비하지 못했습니다: {e}"))?;
-    Ok(())
+    Ok(tmp)
 }
 
 pub fn validate_addon_zip(zip_path: &Path) -> Result<bool, String> {
@@ -1502,20 +1535,23 @@ pub fn install_addon_zip(
         };
     }
 
-    if let Err(err) = flatten_github_source_zip(zip_path) {
-        return InstallResult {
-            success: false,
-            message: err,
-            blender_version: blender.version.clone(),
-            zip_path: zip_path.to_string_lossy().to_string(),
-            installed_modules: Vec::new(),
-            stdout: String::new(),
-            stderr: String::new(),
-            returncode: -3,
-        };
-    }
+    let install_zip = match flatten_github_source_zip(zip_path) {
+        Ok(path) => path,
+        Err(err) => {
+            return InstallResult {
+                success: false,
+                message: err,
+                blender_version: blender.version.clone(),
+                zip_path: zip_path.to_string_lossy().to_string(),
+                installed_modules: Vec::new(),
+                stdout: String::new(),
+                stderr: String::new(),
+                returncode: -3,
+            };
+        }
+    };
 
-    let has_manifest = match validate_addon_zip(zip_path) {
+    let has_manifest = match validate_addon_zip(&install_zip) {
         Ok(m) => m,
         Err(err) => {
             return InstallResult {
@@ -1531,7 +1567,7 @@ pub fn install_addon_zip(
         }
     };
 
-    let abs_zip_str = normalize_display_path(zip_path);
+    let abs_zip_str = normalize_display_path(&install_zip);
     let escaped_zip = serde_json::to_string(&abs_zip_str)
         .unwrap_or_else(|_| "\"\"".to_string());
     let enable_flag = if enable { "True" } else { "False" };

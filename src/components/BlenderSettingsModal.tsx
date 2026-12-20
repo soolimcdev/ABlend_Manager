@@ -414,7 +414,7 @@ export function BlenderSettingsModal({
                 </span>
               </div>
               <div className="update-banner-actions">
-                {appUpdateInfo.downloadUrl && appUpdateInfo.assetName ? (
+                {appUpdateInfo.downloadUrl && appUpdateInfo.assetName && appUpdateInfo.contentHash ? (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -452,7 +452,7 @@ export function BlenderSettingsModal({
           {updateInfo && (
             <div className="modal-ok" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <div>{updateInfo.message}</div>
-              {updateInfo.hasUpdate && updateInfo.downloadUrl ? (
+              {updateInfo.hasUpdate && updateInfo.downloadUrl && updateInfo.contentHash ? (
                 <div>
                   <button
                     type="button"

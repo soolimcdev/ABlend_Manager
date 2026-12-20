@@ -583,7 +583,7 @@ export default function App() {
             const remainKo = live.addons.filter(
               (a) => a.description && !a.descriptionKo
             ).length;
-            if (loadedSettings.preferKorean && remainKo > 0) {
+            if (startLang === "ko" && remainKo > 0) {
               setStatusMessage(
                 tr(startLang, `Loaded ${live.count} add-ons. Translating ${remainKo} into Korean, including official extensions...`, `전체 ${live.count}개 로드 완료, 공식 확장 포함 ${remainKo}개 한국어 번역 중...`)
               );
@@ -621,7 +621,7 @@ export default function App() {
             (a) => a.description && !a.descriptionKo
           ).length;
 
-          if (loadedSettings.preferKorean && missingKo > 0) {
+          if (startLang === "ko" && missingKo > 0) {
             setStatusMessage(
               tr(startLang, `Loaded ${catalog.addons.length} add-ons. Translating ${missingKo} into Korean, including official extensions...`, `총 ${catalog.addons.length}개 로드됨 — 공식 확장 포함 ${missingKo}개 한국어 번역 중...`)
             );
@@ -746,7 +746,7 @@ export default function App() {
     if (!selectedAddon) return;
     let cancelled = false;
 
-    if (settingsRef.current.preferKorean && !selectedAddon.descriptionKo && selectedAddon.description.trim()) {
+    if (settingsRef.current.language === "ko" && !selectedAddon.descriptionKo && selectedAddon.description.trim()) {
       translateSingleAddon(selectedAddon.id, selectedAddon.description)
         .then((ko) => {
           if (!cancelled && ko) {
@@ -935,9 +935,10 @@ export default function App() {
     if (!(await blenderClosedOrWarn())) {
       return {
         ok: false,
-        message: tr(activeLang, "Blender is running. Close Blender, then try again.", "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요."),
+        message: tr(activeLang, "Blender must be closed before this ZIP can be installed.", "이 ZIP을 설치하려면 블렌더를 종료해야 합니다."),
       };
     }
+    setBusyMessage(tr(activeLang, "Installing the selected ZIP...", "선택한 ZIP을 설치하는 중..."));
     try {
       const res = await installLocalZip(activeBlender, zipPath);
       if (res.success) {
@@ -949,6 +950,8 @@ export default function App() {
       return { ok: res.success, message: res.message };
     } catch (err) {
       return { ok: false, message: tr(activeLang, `Install failed: ${String(err)}`, `설치 실패: ${String(err)}`) };
+    } finally {
+      setBusyMessage(null);
     }
   }
 
@@ -1325,7 +1328,7 @@ export default function App() {
         (a) => a.description && !a.descriptionKo
       ).length;
       // Same rule as startup: only translate into Korean when Korean is the app language.
-      if (settingsRef.current.preferKorean && remainKo > 0) {
+      if (settingsRef.current.language === "ko" && remainKo > 0) {
         setStatusMessage(
           tr(activeLang, `Refreshed (${payload.count} add-ons). Translating ${remainKo} into Korean, including official extensions...`, `새로고침 완료(총 ${payload.count}개), 공식 확장 포함 ${remainKo}개 한국어 번역 중...`)
         );
