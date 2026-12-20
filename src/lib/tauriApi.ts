@@ -356,6 +356,7 @@ export async function getSettings(): Promise<AppSettings> {
       onboardingCompleted: false,
       language: "en",
       hasGithubToken: false,
+      githubTokenUnreadable: false,
     };
   }
   const loaded = await invoke<AppSettings>("get_settings");
@@ -364,6 +365,7 @@ export async function getSettings(): Promise<AppSettings> {
     favorites: loaded.favorites ?? [],
     githubToken: null,
     hasGithubToken: Boolean(loaded.hasGithubToken),
+    githubTokenUnreadable: Boolean(loaded.githubTokenUnreadable),
     seenRecentIds: loaded.seenRecentIds ?? [],
     theme: loaded.theme === "dark" ? "dark" : "light",
     collections: loaded.collections ?? {},

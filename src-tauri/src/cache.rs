@@ -156,6 +156,7 @@ pub fn disk_language() -> String {
 
 pub fn load_settings() -> AppSettings {
     let mut settings = settings_from_disk();
+    settings.github_token_unreadable = false;
     if let Some(legacy) = settings
         .github_token
         .as_deref()
@@ -182,7 +183,19 @@ pub fn load_settings() -> AppSettings {
             }
         }
         crate::secrets::TokenState::Unreadable => {
-            settings.has_github_token = true;
+            if settings
+                .github_token
+                .as_deref()
+                .unwrap_or("")
+                .trim()
+                .is_empty()
+            {
+                settings.github_token = None;
+                settings.has_github_token = false;
+                settings.github_token_unreadable = true;
+            } else {
+                settings.has_github_token = true;
+            }
         }
     }
     settings
@@ -198,6 +211,7 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), String> {
     let mut stored = settings.clone();
     stored.github_token = None;
     stored.has_github_token = false;
+    stored.github_token_unreadable = false;
     let path = settings_path();
     let json = serde_json::to_string_pretty(&stored).map_err(|e| e.to_string())?;
     let tmp = path.with_extension("json.tmp");

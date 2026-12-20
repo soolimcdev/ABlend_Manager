@@ -112,6 +112,7 @@ export default function App() {
     favorites: [],
     githubToken: null,
     hasGithubToken: false,
+    githubTokenUnreadable: false,
     seenRecentIds: [],
     theme: "light",
     collections: {},
@@ -2060,6 +2061,7 @@ export default function App() {
         detected={detectedBlenders}
         manual={settings.manualBlenders}
         githubToken={settings.hasGithubToken ? "saved" : ""}
+        githubTokenUnreadable={Boolean(settings.githubTokenUnreadable)}
         customAddons={settings.customAddons ?? []}
         language={settings.language || "en"}
         languagePacks={languagePacks}
@@ -2073,11 +2075,19 @@ export default function App() {
         onCheckAppUpdate={checkAppUpdate}
         onOpenExternal={(url) => void openExternalUrl(url)}
         onSaveGithubToken={async (token) => {
-          if (!settingsLoaded.current) return;
+          if (!settingsLoaded.current) {
+            throw new Error(
+              tr(
+                activeLang,
+                "Settings are still loading. Try again in a moment.",
+                "설정을 아직 불러오는 중입니다. 잠시 후 다시 시도해 주세요."
+              )
+            );
+          }
           await updateSettings({
             ...settingsRef.current,
             githubToken: token,
-            hasGithubToken: token.trim() ? true : settingsRef.current.hasGithubToken,
+            hasGithubToken: token.trim() ? true : false,
           });
           const loaded = await getSettings();
           settingsRef.current = loaded;

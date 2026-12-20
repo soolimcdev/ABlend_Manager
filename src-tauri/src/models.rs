@@ -215,6 +215,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub has_github_token: bool,
     #[serde(default)]
+    pub github_token_unreadable: bool,
+    #[serde(default)]
     pub seen_recent_ids: Vec<String>,
     #[serde(default)]
     pub theme: Option<String>,
@@ -256,6 +258,7 @@ impl Default for AppSettings {
             favorites: Vec::new(),
             github_token: None,
             has_github_token: false,
+            github_token_unreadable: false,
             seen_recent_ids: Vec::new(),
             theme: Some("light".to_string()),
             collections: HashMap::new(),

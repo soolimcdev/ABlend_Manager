@@ -26,6 +26,7 @@ interface BlenderSettingsModalProps {
   detected: BlenderInstallation[];
   manual: BlenderInstallation[];
   githubToken: string;
+  githubTokenUnreadable?: boolean;
   customAddons: Addon[];
   language: string;
   languagePacks: LanguagePackStatus[];
@@ -76,6 +77,7 @@ export function BlenderSettingsModal({
   detected,
   manual,
   githubToken,
+  githubTokenUnreadable = false,
   customAddons,
   language,
   languagePacks,
@@ -107,6 +109,7 @@ export function BlenderSettingsModal({
   const [zipPathInput, setZipPathInput] = useState("");
   const [tokenInput, setTokenInput] = useState("");
   const [tokenSavedMsg, setTokenSavedMsg] = useState("");
+  const [tokenMsgError, setTokenMsgError] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [zipMsg, setZipMsg] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
@@ -228,11 +231,19 @@ export function BlenderSettingsModal({
   async function handleSaveToken() {
     const token = tokenInput.trim();
     if (!token) {
+      setTokenMsgError(true);
       setTokenSavedMsg(tr(language, "Enter a token to save it. Use Remove Token to delete the saved one.", "저장할 토큰을 입력해 주세요. 저장된 토큰은 토큰 삭제로 지울 수 있습니다."));
       return;
     }
-    await onSaveGithubToken(token);
+    try {
+      await onSaveGithubToken(token);
+    } catch (err) {
+      setTokenMsgError(true);
+      setTokenSavedMsg(String(err instanceof Error ? err.message : err));
+      return;
+    }
     setTokenInput("");
+    setTokenMsgError(false);
     setTokenSavedMsg(tr(language, "GitHub token saved.", "GitHub 토큰이 저장되었습니다."));
     setTimeout(() => setTokenSavedMsg(""), 3000);
   }
@@ -883,6 +894,9 @@ export function BlenderSettingsModal({
               {githubToken && (
                 <span className="summary-meta">{tr(language, "Saved", "등록됨")}</span>
               )}
+              {!githubToken && githubTokenUnreadable && (
+                <span className="summary-meta">{tr(language, "Could not read", "읽을 수 없음")}</span>
+              )}
             </summary>
             <div className="settings-collapsible-body">
               <p className="modal-hint">
@@ -892,6 +906,15 @@ export function BlenderSettingsModal({
                   "토큰이 없으면 GitHub 조회가 시간당 60회로 제한되어, 많이 둘러보면 스타 수나 업데이트 확인이 잠시 안 될 수 있습니다. 권한 없는 읽기 전용 토큰을 넣으면 5,000회로 늘어납니다."
                 )}
               </p>
+              {githubTokenUnreadable && (
+                <div className="modal-error">
+                  {tr(
+                    language,
+                    "The saved GitHub token could not be read from the Windows credential store. GitHub requests are running without it until you save the token again.",
+                    "Windows 자격 증명 저장소에서 저장된 GitHub 토큰을 읽지 못했습니다. 토큰을 다시 저장하기 전까지 GitHub 요청은 토큰 없이 진행됩니다."
+                  )}
+                </div>
+              )}
               <div className="modal-add-row">
                 <input
                   type="password"
@@ -912,16 +935,22 @@ export function BlenderSettingsModal({
                     type="button"
                     className="btn"
                     onClick={() => {
-                      void onSaveGithubToken("").then(() => {
-                        setTokenSavedMsg(tr(language, "GitHub token removed.", "GitHub 토큰이 삭제되었습니다."));
-                      });
+                      void onSaveGithubToken("")
+                        .then(() => {
+                          setTokenMsgError(false);
+                          setTokenSavedMsg(tr(language, "GitHub token removed.", "GitHub 토큰이 삭제되었습니다."));
+                        })
+                        .catch((err) => {
+                          setTokenMsgError(true);
+                          setTokenSavedMsg(String(err instanceof Error ? err.message : err));
+                        });
                     }}
                   >
                     {tr(language, "Remove Token", "토큰 삭제")}
                   </button>
                 )}
               </div>
-              {tokenSavedMsg && <div className="modal-ok">{tokenSavedMsg}</div>}
+              {tokenSavedMsg && <div className={tokenMsgError ? "modal-error" : "modal-ok"}>{tokenSavedMsg}</div>}
             </div>
           </details>
         </section>

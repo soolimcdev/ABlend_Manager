@@ -174,6 +174,7 @@ export interface AppSettings {
   favorites: string[];
   githubToken?: string | null;
   hasGithubToken?: boolean;
+  githubTokenUnreadable?: boolean;
   seenRecentIds: string[];
   theme?: "light" | "dark" | null;
   collections: Record<string, string[]>;

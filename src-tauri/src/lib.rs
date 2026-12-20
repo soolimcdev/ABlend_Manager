@@ -81,18 +81,17 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         None => return Ok(None),
     };
 
-    let missing_items: Vec<(usize, String)> = payload
+    let missing_items: Vec<(String, String)> = payload
         .addons
         .iter()
-        .enumerate()
-        .filter(|(_, a)| {
+        .filter(|a| {
             !a.description.trim().is_empty()
                 && a.description_ko
                     .as_deref()
                     .map(|s| s.trim().is_empty() || s.starts_with("[자동 번역"))
                     .unwrap_or(true)
         })
-        .map(|(i, a)| (i, a.description.clone()))
+        .map(|a| (a.id.clone(), a.description.clone()))
         .collect();
 
     if missing_items.is_empty() {
@@ -107,11 +106,21 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
     );
 
     for chunk in missing_items.chunks(30) {
-        let translated = translator::translate_chunk_fast(chunk).await;
+        let keyed: Vec<(usize, String)> = chunk
+            .iter()
+            .enumerate()
+            .map(|(idx, (_, description))| (idx, description.clone()))
+            .collect();
+        let translated = translator::translate_chunk_fast(&keyed).await;
         let mut live_pairs: Vec<(String, String)> = Vec::new();
         for (idx, ko) in translated {
-            payload.addons[idx].description_ko = Some(ko.clone());
-            live_pairs.push((payload.addons[idx].id.clone(), ko));
+            let Some((id, _)) = chunk.get(idx) else {
+                continue;
+            };
+            if let Some(addon) = payload.addons.iter_mut().find(|addon| addon.id == *id) {
+                addon.description_ko = Some(ko.clone());
+            }
+            live_pairs.push((id.clone(), ko));
         }
         processed += chunk.len();
         if !live_pairs.is_empty() {
@@ -124,18 +133,7 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         );
     }
 
-    let pairs: Vec<(String, String)> = payload
-        .addons
-        .iter()
-        .filter_map(|addon| {
-            addon
-                .description_ko
-                .as_ref()
-                .map(|ko| (addon.id.clone(), ko.clone()))
-        })
-        .collect();
-    let saved = merge_korean_translations(&pairs)?;
-    Ok(Some(saved))
+    Ok(cache::load_catalog()?.or(Some(payload)))
 }
 
 fn merge_korean_translations(pairs: &[(String, String)]) -> Result<CatalogPayload, String> {
@@ -151,7 +149,7 @@ fn merge_korean_translations(pairs: &[(String, String)]) -> Result<CatalogPayloa
             addon.description_ko = Some((*ko).to_string());
         }
     }
-    cache::save_catalog(&latest.addons, &latest.source_url)
+    cache::save_catalog_with_warnings(&latest.addons, &latest.source_url, latest.warnings)
 }
 
 #[tauri::command]
@@ -843,6 +841,12 @@ async fn download_app_update(app: AppHandle) -> Result<String, String> {
         .filter(|value| !value.is_empty())
         .unwrap_or(resolver::DEFAULT_RELEASE_REPO);
     let info = resolver::check_app_update(repo).await?;
+    if !info.has_update {
+        return Err(tr!(
+            "You're on the latest version, so no installer was started.",
+            "현재 최신 버전이라 설치 프로그램을 시작하지 않았습니다."
+        ));
+    }
     let download_url = info.download_url.ok_or_else(|| {
         tr!(
             "This release has no installer to download.",
