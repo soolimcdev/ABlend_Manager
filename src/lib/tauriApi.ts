@@ -86,6 +86,19 @@ export async function refreshCatalog(
   return invoke<CatalogPayload>("refresh_catalog", { includeAllSections });
 }
 
+export async function refreshReleaseInfo(
+  addons: Addon[],
+  force = false
+): Promise<{ items: Array<[string, DownloadInfo]>; rateLimited: boolean }> {
+  if (!isTauriRuntime() || addons.length === 0) {
+    return { items: [], rateLimited: false };
+  }
+  return invoke<{ items: Array<[string, DownloadInfo]>; rateLimited: boolean }>(
+    "refresh_release_info",
+    { addons, force }
+  );
+}
+
 export async function resolveAddonDownload(addon: Addon): Promise<DownloadInfo> {
   if (!isTauriRuntime()) {
     throw new Error(tr(currentLanguage(), "The GitHub release API only works in the desktop app.", "Tauri 데스크톱 환경에서만 GitHub 릴리즈 API를 조회할 수 있습니다."));

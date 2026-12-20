@@ -44,7 +44,7 @@ pub fn build_http_client() -> Result<reqwest::Client, String> {
             return Ok(client.clone());
         }
     }
-    let client = build_client(token.as_deref())?;
+    let client = build_client(token.as_deref(), ClientTimeout::Api)?;
     *guard = Some((token, client.clone()));
     Ok(client)
 }
@@ -52,7 +52,27 @@ pub fn build_http_client() -> Result<reqwest::Client, String> {
 /// HTTP client without the GitHub token, for any non-GitHub host.
 pub fn build_public_http_client() -> Result<reqwest::Client, String> {
     static CACHE: OnceLock<reqwest::Client> = OnceLock::new();
-    cached_client(&CACHE, || build_client(None))
+    cached_client(&CACHE, || build_client(None, ClientTimeout::Api))
+}
+
+/// Download client. Large add-on ZIPs need more than the short API timeout.
+pub fn build_download_http_client(github: bool) -> Result<reqwest::Client, String> {
+    if github {
+        static CACHE: Mutex<Option<(Option<String>, reqwest::Client)>> = Mutex::new(None);
+        let token = current_github_token();
+        let mut guard = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((cached_token, client)) = guard.as_ref() {
+            if *cached_token == token {
+                return Ok(client.clone());
+            }
+        }
+        let client = build_client(token.as_deref(), ClientTimeout::Download)?;
+        *guard = Some((token, client.clone()));
+        Ok(client)
+    } else {
+        static CACHE: OnceLock<reqwest::Client> = OnceLock::new();
+        cached_client(&CACHE, || build_client(None, ClientTimeout::Download))
+    }
 }
 
 fn current_github_token() -> Option<String> {
@@ -76,7 +96,13 @@ fn is_github_host(raw_url: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn build_client(token: Option<&str>) -> Result<reqwest::Client, String> {
+#[derive(Clone, Copy)]
+enum ClientTimeout {
+    Api,
+    Download,
+}
+
+fn build_client(token: Option<&str>, timeout: ClientTimeout) -> Result<reqwest::Client, String> {
     let mut headers = HeaderMap::new();
     headers.insert(
         USER_AGENT,
@@ -93,9 +119,18 @@ fn build_client(token: Option<&str>) -> Result<reqwest::Client, String> {
         }
     }
 
-    reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .default_headers(headers)
-        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(20));
+    builder = match timeout {
+        ClientTimeout::Api => builder.timeout(Duration::from_secs(30)),
+        // Official extension archives can exceed 100 MB, so the download client
+        // uses a stall timeout instead of the short API request timeout.
+        ClientTimeout::Download => builder
+            .read_timeout(Duration::from_secs(60))
+            .timeout(Duration::from_secs(20 * 60)),
+    };
+    builder
         .build()
         .map_err(|e| tr!("Failed to create HTTP client: {e}", "HTTP 클라이언트 생성 실패: {e}"))
 }
@@ -636,6 +671,7 @@ fn branch_fallback(repo: &str, branch: &str, note: String) -> DownloadInfo {
         default_branch: Some(branch.to_string()),
         can_direct_download: true,
         note,
+        content_hash: None,
     }
 }
 
@@ -660,6 +696,7 @@ pub async fn resolve_addon_download(addon: &Addon) -> Result<DownloadInfo, Strin
             default_branch: None,
             can_direct_download: false,
             note: tr!("Download it from the official {platform} page.", "{platform} 공식 페이지에서 다운로드하세요."),
+            content_hash: None,
         });
     };
 
@@ -699,6 +736,7 @@ pub async fn resolve_addon_download(addon: &Addon) -> Result<DownloadInfo, Strin
                         "Direct ZIP link for the latest GitHub release ({})", "GitHub 최신 릴리즈({}) ZIP 직링크",
                         tag.as_deref().unwrap_or("latest")
                     ),
+                    content_hash: None,
                 });
             }
         }
@@ -717,6 +755,7 @@ pub async fn resolve_addon_download(addon: &Addon) -> Result<DownloadInfo, Strin
                 default_branch: None,
                 can_direct_download: true,
                 note: tr!("No ZIP attached to the release; using the source archive ZIP", "릴리즈 첨부 ZIP이 없어 소스 아카이브 ZIP 사용"),
+                content_hash: None,
             });
         }
     } else if resp.status().as_u16() == 403 {
@@ -772,9 +811,13 @@ pub async fn download_zip_file(
     url: &str,
     dest_dir: &Path,
     preferred_name: Option<&str>,
+    expected_hash: Option<&str>,
 ) -> Result<PathBuf, String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(tr!("Unsafe download URL protocol (only http/https allowed).", "안전하지 않은 다운로드 URL 프로토콜입니다 (http/https만 허용)."));
+    if !url.starts_with("https://") {
+        return Err(tr!(
+            "Unsafe download URL protocol (only https links can be downloaded).",
+            "안전하지 않은 다운로드 URL 프로토콜입니다 (https 링크만 받을 수 있습니다)."
+        ));
     }
     const MAX_DOWNLOAD_BYTES: u64 = 500 * 1024 * 1024;
     tokio::fs::create_dir_all(dest_dir)
@@ -782,11 +825,7 @@ pub async fn download_zip_file(
         .map_err(|e| tr!("Failed to create the download folder: {e}", "다운로드 폴더 생성 실패: {e}"))?;
 
     // Only GitHub hosts get the GitHub token; other download hosts get a token-free client.
-    let client = if is_github_host(url) {
-        build_http_client()?
-    } else {
-        build_public_http_client()?
-    };
+    let client = build_download_http_client(is_github_host(url))?;
     let resp = client
         .get(url)
         .send()
@@ -847,7 +886,73 @@ pub async fn download_zip_file(
         .await
         .map_err(|e| tr!("Failed to finalize the downloaded file: {e}", "파일 저장 완료 처리 실패: {e}"))?;
 
+    if let Some(expected) = expected_hash.and_then(crate::integrity::normalize_sha256) {
+        if let Err(err) = crate::integrity::verify_file_sha256(&target, &expected) {
+            let _ = tokio::fs::remove_file(&target).await;
+            return Err(err);
+        }
+    }
+
     Ok(target)
+}
+
+fn needs_release_lookup(addon: &Addon, force: bool) -> bool {
+    if addon.github_repo.is_none() && crate::parser::extract_github_repo(&addon.url).is_none() {
+        return false;
+    }
+    if force {
+        return true;
+    }
+    match addon.download_info.as_ref() {
+        Some(info) => {
+            info.release_tag
+                .as_deref()
+                .map(|tag| tag.trim().is_empty())
+                .unwrap_or(true)
+                || info.strategy == "github_branch"
+        }
+        None => true,
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseRefreshBatch {
+    pub items: Vec<(String, DownloadInfo)>,
+    pub rate_limited: bool,
+}
+
+/// Look up the latest GitHub release for the given add-ons.
+/// `force` rechecks add-ons that already have a cached release tag.
+/// A rate limit stops the batch and is reported so callers can retry the rest later.
+pub async fn refresh_release_info(addons: &[Addon], force: bool) -> Result<ReleaseRefreshBatch, String> {
+    let mut items = Vec::new();
+    let mut rate_limited = false;
+    for addon in addons {
+        if !needs_release_lookup(addon, force) {
+            continue;
+        }
+        match resolve_addon_download(addon).await {
+            Ok(info) => {
+                if info.note.contains("요청 한도") || info.note.to_lowercase().contains("rate limit") {
+                    rate_limited = true;
+                }
+                items.push((addon.id.clone(), info));
+            }
+            Err(_) => {}
+        }
+        if rate_limited {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+    }
+    if items.is_empty() && rate_limited {
+        return Err(tr!(
+            "GitHub API rate limit reached. Add a GitHub token in Settings.",
+            "GitHub API 요청 한도 초과 — 설정에서 GitHub 토큰을 입력해 주세요."
+        ));
+    }
+    Ok(ReleaseRefreshBatch { items, rate_limited })
 }
 
 

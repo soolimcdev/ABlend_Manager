@@ -12,6 +12,9 @@ pub struct DownloadInfo {
     pub default_branch: Option<String>,
     pub can_direct_download: bool,
     pub note: String,
+    /// Expected SHA-256 of the download, when the source publishes one (`sha256:` prefix optional).
+    #[serde(default)]
+    pub content_hash: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

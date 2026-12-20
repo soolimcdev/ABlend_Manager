@@ -343,6 +343,7 @@ fn parse_item_line(
             default_branch: Some("main".to_string()),
             can_direct_download: true,
             note: tr!("Estimated default-branch ZIP (before the GitHub API lookup)", "GitHub API 조회 전 기본 브랜치 ZIP 추정 경로"),
+            content_hash: None,
         })
     } else {
         Some(DownloadInfo {
@@ -354,6 +355,7 @@ fn parse_item_line(
             default_branch: None,
             can_direct_download: false,
             note: tr!("Download it from the official {platform} page.", "{platform} 공식 페이지에서 다운로드하세요."),
+            content_hash: None,
         })
     };
 

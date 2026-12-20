@@ -13,6 +13,7 @@ export interface DownloadInfo {
   defaultBranch?: string | null;
   canDirectDownload: boolean;
   note: string;
+  contentHash?: string | null;
 }
 
 export interface CompatibilityInfo {
