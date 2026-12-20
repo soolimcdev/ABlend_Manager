@@ -419,10 +419,10 @@ export function BlenderSettingsModal({
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
-                      void downloadAppUpdate()
-                        .catch(() => {
-                          if (appUpdateInfo.releaseUrl) onOpenExternal(appUpdateInfo.releaseUrl);
-                        });
+                      setUpdateErr(null);
+                      void downloadAppUpdate().catch((err) => {
+                        setUpdateErr(String(err));
+                      });
                     }}
                   >
                     {tr(language, "Install and restart", "받아서 설치")}
@@ -458,8 +458,9 @@ export function BlenderSettingsModal({
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
-                      void downloadAppUpdate().catch(() => {
-                        if (updateInfo.releaseUrl) onOpenExternal(updateInfo.releaseUrl);
+                      setUpdateErr(null);
+                      void downloadAppUpdate().catch((err) => {
+                        setUpdateErr(String(err));
                       });
                     }}
                   >

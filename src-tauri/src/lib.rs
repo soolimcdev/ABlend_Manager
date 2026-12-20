@@ -133,7 +133,21 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         );
     }
 
-    Ok(cache::load_catalog()?.or(Some(payload)))
+    let pairs: Vec<(String, String)> = payload
+        .addons
+        .iter()
+        .filter_map(|addon| {
+            addon
+                .description_ko
+                .as_ref()
+                .filter(|ko| !ko.trim().is_empty())
+                .map(|ko| (addon.id.clone(), ko.clone()))
+        })
+        .collect();
+    if pairs.is_empty() {
+        return Ok(cache::load_catalog()?.or(Some(payload)));
+    }
+    Ok(Some(merge_korean_translations(&pairs)?))
 }
 
 fn merge_korean_translations(pairs: &[(String, String)]) -> Result<CatalogPayload, String> {
