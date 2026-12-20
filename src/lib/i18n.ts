@@ -511,5 +511,47 @@ export function tr(
 ): string {
   if (lang === "ko") return ko;
   if (extra && extra[lang as AppLanguage]) return extra[lang as AppLanguage]!;
+  if (lang !== "en") {
+    const translated = UI_PHRASES[lang as AppLanguage]?.[en];
+    if (translated) return translated;
+  }
   return en;
 }
+
+const UI_PHRASES: Partial<Record<AppLanguage, Record<string, string>>> = {
+  ja: {
+    "Loading catalog...": "カタログを読み込み中...",
+    "Blender is running. Close Blender, then try again.": "Blenderが実行中です。Blenderを終了してから再試行してください。",
+    "Check for Updates": "更新を確認",
+    "Download Release": "リリースページを開く",
+    "Install and restart": "ダウンロードしてインストール",
+  },
+  "zh-CN": {
+    "Loading catalog...": "正在加载目录...",
+    "Blender is running. Close Blender, then try again.": "Blender 正在运行。请先关闭 Blender 再试。",
+    "Check for Updates": "检查更新",
+    "Download Release": "打开下载页面",
+    "Install and restart": "下载并安装",
+  },
+  es: {
+    "Loading catalog...": "Cargando catálogo...",
+    "Blender is running. Close Blender, then try again.": "Blender está en ejecución. Ciérralo e inténtalo de nuevo.",
+    "Check for Updates": "Buscar actualizaciones",
+    "Download Release": "Abrir página de descarga",
+    "Install and restart": "Descargar e instalar",
+  },
+  de: {
+    "Loading catalog...": "Katalog wird geladen...",
+    "Blender is running. Close Blender, then try again.": "Blender läuft. Schließe Blender und versuche es erneut.",
+    "Check for Updates": "Nach Updates suchen",
+    "Download Release": "Download-Seite öffnen",
+    "Install and restart": "Herunterladen und installieren",
+  },
+  fr: {
+    "Loading catalog...": "Chargement du catalogue...",
+    "Blender is running. Close Blender, then try again.": "Blender est en cours d'exécution. Fermez Blender puis réessayez.",
+    "Check for Updates": "Rechercher des mises à jour",
+    "Download Release": "Ouvrir la page de téléchargement",
+    "Install and restart": "Télécharger et installer",
+  },
+};

@@ -74,6 +74,8 @@ pub struct CatalogPayload {
     pub source_url: String,
     pub count: usize,
     pub addons: Vec<Addon>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -157,6 +159,10 @@ pub struct AppUpdateInfo {
     pub release_url: Option<String>,
     pub notes: Option<String>,
     pub message: String,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
+    pub asset_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -207,6 +213,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub github_token: Option<String>,
     #[serde(default)]
+    pub has_github_token: bool,
+    #[serde(default)]
     pub seen_recent_ids: Vec<String>,
     #[serde(default)]
     pub theme: Option<String>,
@@ -247,6 +255,7 @@ impl Default for AppSettings {
             prefer_korean: false,
             favorites: Vec::new(),
             github_token: None,
+            has_github_token: false,
             seen_recent_ids: Vec::new(),
             theme: Some("light".to_string()),
             collections: HashMap::new(),

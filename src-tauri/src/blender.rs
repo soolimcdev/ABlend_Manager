@@ -126,6 +126,33 @@ pub fn inspect_blender_executable(
     })
 }
 
+fn steam_library_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for var in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Some(base) = env::var_os(var) {
+            roots.push(PathBuf::from(base).join("Steam"));
+        }
+    }
+    let mut libraries = roots.clone();
+    for root in &roots {
+        let vdf = root.join("steamapps").join("libraryfolders.vdf");
+        if let Ok(text) = fs::read_to_string(vdf) {
+            for line in text.lines() {
+                let trimmed = line.trim();
+                if let Some(path) = trimmed
+                    .strip_prefix("\"path\"")
+                    .map(str::trim)
+                    .and_then(|rest| rest.strip_prefix('"'))
+                    .and_then(|rest| rest.strip_suffix('"'))
+                {
+                    libraries.push(PathBuf::from(path.replace("\\\\", "\\")));
+                }
+            }
+        }
+    }
+    libraries
+}
+
 fn find_in_path(bin_name: &str) -> Option<PathBuf> {
     let paths = env::var_os("PATH")?;
     for dir in env::split_paths(&paths) {
@@ -158,15 +185,28 @@ pub fn detect_blender_installations() -> Vec<BlenderInstallation> {
                 }
             }
         }
-        if let Some(pf86) = env::var_os("ProgramFiles(x86)") {
-            let steam = PathBuf::from(pf86)
-                .join("Steam")
+        for steam_root in steam_library_roots() {
+            let steam = steam_root
                 .join("steamapps")
                 .join("common")
                 .join("Blender")
                 .join("blender.exe");
             if steam.is_file() {
                 candidates.push((steam, "auto"));
+            }
+        }
+        if let Some(local) = env::var_os("LOCALAPPDATA") {
+            let windows_apps = PathBuf::from(local).join("Microsoft").join("WindowsApps");
+            if let Ok(entries) = fs::read_dir(&windows_apps) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().to_lowercase();
+                    if name.contains("blender") {
+                        let exe = entry.path().join("blender.exe");
+                        if exe.is_file() {
+                            candidates.push((exe, "auto"));
+                        }
+                    }
+                }
             }
         }
     }

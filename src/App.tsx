@@ -111,6 +111,7 @@ export default function App() {
     preferKorean: false,
     favorites: [],
     githubToken: null,
+    hasGithubToken: false,
     seenRecentIds: [],
     theme: "light",
     collections: {},
@@ -288,6 +289,7 @@ export default function App() {
       recentOnly: railTab === "recent",
       favoriteIds,
       sortMode,
+      translatedDescriptions: activeLangPack,
     });
     let out = base;
     if (railTab === "favorites" && selectedCollection) {
@@ -306,6 +308,7 @@ export default function App() {
     settings.collections,
     favoriteIds,
     sortMode,
+    activeLangPack,
   ]);
 
   const showShowcase =
@@ -607,6 +610,16 @@ export default function App() {
             setStatusMessage(
               tr(startLang, `Loaded ${catalog.addons.length} add-ons. Drag a .zip file onto the window to install it right away.`, `총 ${catalog.addons.length}개 애드온 로드 완료. .zip 파일을 창에 끌어다 놓아 바로 설치할 수 있습니다.`)
             );
+          }
+          const cacheAgeMs = Date.now() - Date.parse(catalog.updatedAt);
+          if (Number.isFinite(cacheAgeMs) && cacheAgeMs > 12 * 60 * 60 * 1000) {
+            void refreshCatalog(false)
+              .then((payload) => {
+                setAddons(payload.addons);
+                setUpdatedAt(payload.updatedAt);
+                if (payload.warnings?.length) setStatusMessage(payload.warnings.join(" "));
+              })
+              .catch(() => {});
           }
         }
       } catch (err) {
@@ -1251,6 +1264,9 @@ export default function App() {
       releaseLookupPaused.current = false;
       setAddons(payload.addons);
       void syncInstalledReleaseInfo(installedAddonsRef.current, true);
+      if (payload.warnings?.length) {
+        setStatusMessage(payload.warnings.join(" "));
+      }
       setUpdatedAt(payload.updatedAt);
       const remainKo = payload.addons.filter(
         (a) => a.description && !a.descriptionKo
@@ -1265,12 +1281,18 @@ export default function App() {
             setAddons(translated.addons);
             setUpdatedAt(translated.updatedAt);
             setStatusMessage(
-              tr(activeLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+              payload.warnings?.length
+                ? payload.warnings.join(" ")
+                : tr(activeLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
             );
           }
         });
       } else {
-        setStatusMessage(tr(activeLang, `Refreshed: ${payload.count} add-ons`, `새로고침 완료: 총 ${payload.count}개 애드온`));
+        setStatusMessage(
+          payload.warnings?.length
+            ? payload.warnings.join(" ")
+            : tr(activeLang, `Refreshed: ${payload.count} add-ons`, `새로고침 완료: 총 ${payload.count}개 애드온`)
+        );
       }
     } catch (err) {
       setStatusMessage(tr(activeLang, `Refresh failed: ${String(err)}`, `새로고침 실패: ${String(err)}`));
@@ -1593,7 +1615,7 @@ export default function App() {
           recentCount={unseenRecentCount}
           updateCount={addonUpdates.length}
           blenderCount={combinedBlenders.length}
-          hasGithubToken={Boolean(settings.githubToken)}
+          hasGithubToken={Boolean(settings.hasGithubToken)}
           hasActiveBlender={activeBlender !== null}
           batchInstalling={batchInstalling}
           onOpenInstalled={() => {
@@ -2024,7 +2046,7 @@ export default function App() {
         activeBlender={activeBlender}
         detected={detectedBlenders}
         manual={settings.manualBlenders}
-        githubToken={settings.githubToken ?? ""}
+        githubToken={settings.hasGithubToken ? "saved" : ""}
         customAddons={settings.customAddons ?? []}
         language={settings.language || "en"}
         languagePacks={languagePacks}
@@ -2040,8 +2062,12 @@ export default function App() {
         onSaveGithubToken={async (token) => {
           await persistSettings({
             ...settingsRef.current,
-            githubToken: token || null,
+            githubToken: token,
+            hasGithubToken: Boolean(token.trim()),
           });
+          const loaded = await getSettings();
+          settingsRef.current = loaded;
+          setSettings(loaded);
           fetchedPopCategories.current.clear();
         }}
         onAddManualPath={handleAddManualBlender}

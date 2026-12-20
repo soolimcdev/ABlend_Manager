@@ -1,6 +1,6 @@
 [package]
 name = "awesome-blender-manager"
-version = "1.0.0"
+version = "1.1.0"
 description = "ABlend Manager — Store-style Add-on Manager for Blender"
 authors = ["ABlend Manager Contributors"]
 license = "MIT"
@@ -29,6 +29,7 @@ futures-util = "0.3"
 url = "2"
 sha1 = "0.10"
 sha2 = "0.10"
+keyring = { version = "3", features = ["windows-native"] }
 
 [profile.release]
 lto = "thin"

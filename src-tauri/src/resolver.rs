@@ -1022,6 +1022,8 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
             release_url: Some(format!("https://github.com/{repo}/releases")),
             notes: None,
             message: tr!("Current version v{current}. This repository has no published releases yet.", "현재 v{current} — 해당 저장소에 아직 등록된 공식 릴리즈가 없습니다."),
+            download_url: None,
+            asset_name: None,
         });
     }
     if !resp.status().is_success() {
@@ -1046,6 +1048,21 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
         .map(|s| s.trim().chars().take(600).collect::<String>())
         .filter(|s| !s.is_empty());
 
+    let installer = data
+        .get("assets")
+        .and_then(|v| v.as_array())
+        .and_then(|assets| {
+            assets.iter().find_map(|asset| {
+                let name = asset.get("name")?.as_str()?;
+                let url = asset.get("browser_download_url")?.as_str()?;
+                let lower = name.to_lowercase();
+                if lower.ends_with("-setup.exe") || lower.ends_with(".msi") {
+                    Some((name.to_string(), url.to_string()))
+                } else {
+                    None
+                }
+            })
+        });
     let has_update = !tag.is_empty() && is_newer_version(&tag, &current);
     let clean_tag = tag.trim_start_matches(['v', 'V']);
     let message = if has_update {
@@ -1061,5 +1078,46 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
         release_url: Some(html_url),
         notes,
         message,
+        download_url: installer.as_ref().map(|(_, url)| url.clone()),
+        asset_name: installer.map(|(name, _)| name),
     })
+}
+
+pub async fn download_app_update(download_url: &str, asset_name: &str) -> Result<String, String> {
+    if !download_url.starts_with("https://") {
+        return Err(tr!(
+            "Unsafe download URL protocol (only https links can be downloaded).",
+            "안전하지 않은 다운로드 URL 프로토콜입니다 (https 링크만 받을 수 있습니다)."
+        ));
+    }
+    let dir = cache::app_data_dir().join("updates");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(|e| tr!("Failed to create the update folder: {e}", "업데이트 폴더 생성 실패: {e}"))?;
+    let safe_name = asset_name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-') { c } else { '_' })
+        .collect::<String>();
+    let target = dir.join(if safe_name.is_empty() { "ABlend-Manager-setup.exe".to_string() } else { safe_name });
+    let client = build_download_http_client(is_github_host(download_url))?;
+    let bytes = client
+        .get(download_url)
+        .send()
+        .await
+        .map_err(|e| tr!("Update download failed: {e}", "업데이트 다운로드 실패: {e}"))?
+        .error_for_status()
+        .map_err(|e| tr!("Update download failed: {e}", "업데이트 다운로드 실패: {e}"))?
+        .bytes()
+        .await
+        .map_err(|e| tr!("Update download failed: {e}", "업데이트 다운로드 실패: {e}"))?;
+    tokio::fs::write(&target, &bytes)
+        .await
+        .map_err(|e| tr!("Failed to save the update installer: {e}", "업데이트 설치 파일을 저장하지 못했습니다: {e}"))?;
+    std::process::Command::new(&target)
+        .spawn()
+        .map_err(|e| tr!("Failed to start the installer: {e}", "설치 프로그램을 시작하지 못했습니다: {e}"))?;
+    Ok(tr!(
+        "Downloaded the updater and started the installer.",
+        "업데이트 설치 파일을 받고 설치를 시작했습니다."
+    ))
 }

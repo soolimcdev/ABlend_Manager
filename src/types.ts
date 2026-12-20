@@ -59,6 +59,7 @@ export interface CatalogPayload {
   sourceUrl: string;
   count: number;
   addons: Addon[];
+  warnings?: string[];
 }
 
 export interface BlenderInstallation {
@@ -125,6 +126,8 @@ export interface AppUpdateInfo {
   releaseUrl?: string | null;
   notes?: string | null;
   message: string;
+  downloadUrl?: string | null;
+  assetName?: string | null;
 }
 
 export interface DownloadCacheStats {
@@ -170,6 +173,7 @@ export interface AppSettings {
   preferKorean: boolean;
   favorites: string[];
   githubToken?: string | null;
+  hasGithubToken?: boolean;
   seenRecentIds: string[];
   theme?: "light" | "dark" | null;
   collections: Record<string, string[]>;

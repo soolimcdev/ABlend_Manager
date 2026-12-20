@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
+  downloadAppUpdate,
   getAppVersion,
   getDownloadCacheStats,
   pickFileDialog,
@@ -104,7 +105,7 @@ export function BlenderSettingsModal({
 }: BlenderSettingsModalProps) {
   const [inputPath, setInputPath] = useState("");
   const [zipPathInput, setZipPathInput] = useState("");
-  const [tokenInput, setTokenInput] = useState(githubToken);
+  const [tokenInput, setTokenInput] = useState("");
   const [tokenSavedMsg, setTokenSavedMsg] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [zipMsg, setZipMsg] = useState<string | null>(null);
@@ -154,7 +155,7 @@ export function BlenderSettingsModal({
   }
 
   useEffect(() => {
-    setTokenInput(githubToken);
+    setTokenInput("");
     setPendingRestoreZip(null);
     if (open) {
       void reloadCacheStats();
@@ -400,7 +401,20 @@ export function BlenderSettingsModal({
                 </span>
               </div>
               <div className="update-banner-actions">
-                {appUpdateInfo.releaseUrl && (
+                {appUpdateInfo.downloadUrl && appUpdateInfo.assetName ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      void downloadAppUpdate(appUpdateInfo.downloadUrl!, appUpdateInfo.assetName!)
+                        .catch(() => {
+                          if (appUpdateInfo.releaseUrl) onOpenExternal(appUpdateInfo.releaseUrl);
+                        });
+                    }}
+                  >
+                    {tr(language, "Install and restart", "받아서 설치")}
+                  </button>
+                ) : appUpdateInfo.releaseUrl ? (
                   <button
                     type="button"
                     className="btn btn-primary btn-sm"
@@ -408,7 +422,7 @@ export function BlenderSettingsModal({
                   >
                     {tr(language, "Download Release", "새 버전 받기")}
                   </button>
-                )}
+                ) : null}
                 {onDismissAppUpdate && (
                   <button
                     type="button"

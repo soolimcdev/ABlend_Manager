@@ -8,6 +8,7 @@ pub mod integrity;
 pub mod models;
 pub mod parser;
 pub mod resolver;
+pub mod secrets;
 pub mod translator;
 
 use std::collections::HashMap;
@@ -169,7 +170,7 @@ async fn fetch_category_popularity(category: Option<String>) -> Result<Option<Ca
             cat_match && a.is_github && a.github_stars.is_none() && a.github_repo.is_some()
         })
         .filter_map(|a| a.github_repo.clone())
-        .take(36)
+        .take(120)
         .collect();
 
     if missing_repos.is_empty() {
@@ -219,7 +220,7 @@ async fn refresh_catalog(
         .await
         .map_err(|e| tr!("Failed to read the response body: {e}", "응답 본문 읽기 실패: {e}"))?;
 
-    let (recent_map, official_exts) = tokio::join!(
+    let (recent_map, official_result) = tokio::join!(
         async {
             match client.get(parser::DEFAULT_RECENT_URL).send().await {
                 Ok(r) if r.status().is_success() => r
@@ -230,12 +231,28 @@ async fn refresh_catalog(
                 _ => HashMap::new(),
             }
         },
-        async {
-            extensions::fetch_official_extensions()
-                .await
+        extensions::fetch_official_extensions()
+    );
+    let mut warnings = Vec::new();
+    let official_exts = match official_result {
+        Ok(items) => items,
+        Err(err) => {
+            warnings.push(tr!(
+                "Official Blender Extensions could not be loaded: {err}",
+                "공식 Blender Extensions를 불러오지 못했습니다: {err}"
+            ));
+            cache::load_catalog()
+                .ok()
+                .flatten()
+                .map(|prev| {
+                    prev.addons
+                        .into_iter()
+                        .filter(|addon| addon.platform == "Blender Extensions")
+                        .collect()
+                })
                 .unwrap_or_default()
         }
-    );
+    };
 
     let mut addons =
         parser::parse_awesome_blender_markdown(&markdown, include_all_sections.unwrap_or(false));
@@ -320,7 +337,7 @@ async fn refresh_catalog(
         addons.push(ext);
     }
 
-    cache::save_catalog(&addons, parser::DEFAULT_README_URL)
+    cache::save_catalog_with_warnings(&addons, parser::DEFAULT_README_URL, warnings)
 }
 
 #[tauri::command]
@@ -791,6 +808,11 @@ async fn check_app_update(repo: String) -> Result<AppUpdateInfo, String> {
 }
 
 #[tauri::command]
+async fn download_app_update(download_url: String, asset_name: String) -> Result<String, String> {
+    resolver::download_app_update(&download_url, &asset_name).await
+}
+
+#[tauri::command]
 async fn detect_blenders() -> Result<Vec<BlenderInstallation>, String> {
     tokio::task::spawn_blocking(blender::detect_blender_installations)
         .await
@@ -808,7 +830,7 @@ async fn inspect_blender_path(path: String) -> Result<Option<BlenderInstallation
 
 #[tauri::command]
 async fn get_settings() -> Result<AppSettings, String> {
-    Ok(cache::load_settings())
+    Ok(cache::settings_for_frontend())
 }
 
 #[tauri::command]
@@ -849,6 +871,7 @@ pub fn run() {
             open_external_url,
             is_blender_running,
             check_app_update,
+            download_app_update,
             list_language_packs,
             load_language_pack,
             download_language_pack,
