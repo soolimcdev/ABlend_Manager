@@ -150,6 +150,10 @@ fn settings_from_disk() -> AppSettings {
         .unwrap_or_default()
 }
 
+pub fn disk_language() -> String {
+    settings_from_disk().language
+}
+
 pub fn load_settings() -> AppSettings {
     let mut settings = settings_from_disk();
     if let Some(legacy) = settings
@@ -159,12 +163,28 @@ pub fn load_settings() -> AppSettings {
         .filter(|token| !token.is_empty())
         .map(str::to_string)
     {
-        let _ = crate::secrets::write_github_token(Some(&legacy));
-        settings.github_token = None;
-        let _ = save_settings_file(&settings);
+        if crate::secrets::write_github_token(Some(&legacy)).is_ok() {
+            settings.github_token = None;
+            let _ = save_settings_file(&settings);
+        }
     }
-    settings.github_token = crate::secrets::read_github_token();
-    settings.has_github_token = settings.github_token.is_some();
+    match crate::secrets::read_github_token() {
+        crate::secrets::TokenState::Present(token) => {
+            settings.github_token = Some(token);
+            settings.has_github_token = true;
+        }
+        crate::secrets::TokenState::Missing => {
+            if settings.github_token.as_deref().unwrap_or("").trim().is_empty() {
+                settings.github_token = None;
+                settings.has_github_token = false;
+            } else {
+                settings.has_github_token = true;
+            }
+        }
+        crate::secrets::TokenState::Unreadable => {
+            settings.has_github_token = true;
+        }
+    }
     settings
 }
 
@@ -191,10 +211,10 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), String> {
 
 pub fn save_settings(settings: &AppSettings) -> Result<(), String> {
     crate::i18n::set_language(&settings.language);
-    if let Some(token) = settings.github_token.as_deref() {
-        crate::secrets::write_github_token(Some(token))?;
-    } else if !settings.has_github_token {
-        crate::secrets::write_github_token(None)?;
+    match settings.github_token.as_deref().map(str::trim) {
+        Some("") => crate::secrets::write_github_token(None)?,
+        Some(token) => crate::secrets::write_github_token(Some(token))?,
+        None => {}
     }
     save_settings_file(settings)
 }

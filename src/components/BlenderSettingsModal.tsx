@@ -226,12 +226,14 @@ export function BlenderSettingsModal({
   }
 
   async function handleSaveToken() {
-    await onSaveGithubToken(tokenInput.trim());
-    setTokenSavedMsg(
-      tokenInput.trim()
-        ? tr(language, "GitHub token saved.", "GitHub 토큰이 저장되었습니다.")
-        : tr(language, "GitHub token removed.", "GitHub 토큰이 삭제되었습니다.")
-    );
+    const token = tokenInput.trim();
+    if (!token) {
+      setTokenSavedMsg(tr(language, "Enter a token to save it. Use Remove Token to delete the saved one.", "저장할 토큰을 입력해 주세요. 저장된 토큰은 토큰 삭제로 지울 수 있습니다."));
+      return;
+    }
+    await onSaveGithubToken(token);
+    setTokenInput("");
+    setTokenSavedMsg(tr(language, "GitHub token saved.", "GitHub 토큰이 저장되었습니다."));
     setTimeout(() => setTokenSavedMsg(""), 3000);
   }
 
@@ -406,7 +408,7 @@ export function BlenderSettingsModal({
                     type="button"
                     className="btn btn-primary btn-sm"
                     onClick={() => {
-                      void downloadAppUpdate(appUpdateInfo.downloadUrl!, appUpdateInfo.assetName!)
+                      void downloadAppUpdate()
                         .catch(() => {
                           if (appUpdateInfo.releaseUrl) onOpenExternal(appUpdateInfo.releaseUrl);
                         });
@@ -439,7 +441,21 @@ export function BlenderSettingsModal({
           {updateInfo && (
             <div className="modal-ok" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
               <div>{updateInfo.message}</div>
-              {updateInfo.hasUpdate && updateInfo.releaseUrl && (
+              {updateInfo.hasUpdate && updateInfo.downloadUrl ? (
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      void downloadAppUpdate().catch(() => {
+                        if (updateInfo.releaseUrl) onOpenExternal(updateInfo.releaseUrl);
+                      });
+                    }}
+                  >
+                    {tr(language, "Install and restart", "받아서 설치")}
+                  </button>
+                </div>
+              ) : updateInfo.hasUpdate && updateInfo.releaseUrl ? (
                 <div>
                   <button
                     type="button"
@@ -450,7 +466,7 @@ export function BlenderSettingsModal({
                     <ArrowUpRight size={13} strokeWidth={2} />
                   </button>
                 </div>
-              )}
+              ) : null}
             </div>
           )}
         </section>
@@ -891,6 +907,19 @@ export function BlenderSettingsModal({
                 >
                   {tr(language, "Save Token", "토큰 저장")}
                 </button>
+                {githubToken && (
+                  <button
+                    type="button"
+                    className="btn"
+                    onClick={() => {
+                      void onSaveGithubToken("").then(() => {
+                        setTokenSavedMsg(tr(language, "GitHub token removed.", "GitHub 토큰이 삭제되었습니다."));
+                      });
+                    }}
+                  >
+                    {tr(language, "Remove Token", "토큰 삭제")}
+                  </button>
+                )}
               </div>
               {tokenSavedMsg && <div className="modal-ok">{tokenSavedMsg}</div>}
             </div>

@@ -1052,16 +1052,19 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
         .get("assets")
         .and_then(|v| v.as_array())
         .and_then(|assets| {
-            assets.iter().find_map(|asset| {
-                let name = asset.get("name")?.as_str()?;
-                let url = asset.get("browser_download_url")?.as_str()?;
+            let mut setup = None;
+            let mut msi = None;
+            for asset in assets {
+                let Some(name) = asset.get("name").and_then(|v| v.as_str()) else { continue };
+                let Some(url) = asset.get("browser_download_url").and_then(|v| v.as_str()) else { continue };
                 let lower = name.to_lowercase();
-                if lower.ends_with("-setup.exe") || lower.ends_with(".msi") {
-                    Some((name.to_string(), url.to_string()))
-                } else {
-                    None
+                if lower.ends_with("-setup.exe") {
+                    setup = Some((name.to_string(), url.to_string()));
+                } else if lower.ends_with(".msi") {
+                    msi = Some((name.to_string(), url.to_string()));
                 }
-            })
+            }
+            setup.or(msi)
         });
     let has_update = !tag.is_empty() && is_newer_version(&tag, &current);
     let clean_tag = tag.trim_start_matches(['v', 'V']);
@@ -1084,10 +1087,28 @@ pub async fn check_app_update(raw_repo: &str) -> Result<AppUpdateInfo, String> {
 }
 
 pub async fn download_app_update(download_url: &str, asset_name: &str) -> Result<String, String> {
-    if !download_url.starts_with("https://") {
+    let parsed = Url::parse(download_url).map_err(|_| {
+        tr!(
+            "The update download URL is not valid.",
+            "업데이트 다운로드 주소가 올바르지 않습니다."
+        )
+    })?;
+    let host = parsed.host_str().unwrap_or("").to_ascii_lowercase();
+    let allowed = matches!(
+        host.as_str(),
+        "github.com" | "objects.githubusercontent.com" | "release-assets.githubusercontent.com"
+    );
+    if parsed.scheme() != "https" || !allowed {
         return Err(tr!(
-            "Unsafe download URL protocol (only https links can be downloaded).",
-            "안전하지 않은 다운로드 URL 프로토콜입니다 (https 링크만 받을 수 있습니다)."
+            "The updater only downloads installers from GitHub releases.",
+            "업데이터는 GitHub 릴리스의 설치 파일만 받습니다."
+        ));
+    }
+    let lower_name = asset_name.to_lowercase();
+    if !lower_name.ends_with("-setup.exe") && !lower_name.ends_with(".msi") {
+        return Err(tr!(
+            "The update file is not an installer.",
+            "업데이트 파일이 설치 프로그램이 아닙니다."
         ));
     }
     let dir = cache::app_data_dir().join("updates");
@@ -1113,9 +1134,16 @@ pub async fn download_app_update(download_url: &str, asset_name: &str) -> Result
     tokio::fs::write(&target, &bytes)
         .await
         .map_err(|e| tr!("Failed to save the update installer: {e}", "업데이트 설치 파일을 저장하지 못했습니다: {e}"))?;
-    std::process::Command::new(&target)
-        .spawn()
-        .map_err(|e| tr!("Failed to start the installer: {e}", "설치 프로그램을 시작하지 못했습니다: {e}"))?;
+    if lower_name.ends_with(".msi") {
+        std::process::Command::new("msiexec")
+            .args(["/i", &target.to_string_lossy()])
+            .spawn()
+            .map_err(|e| tr!("Failed to start the installer: {e}", "설치 프로그램을 시작하지 못했습니다: {e}"))?;
+    } else {
+        std::process::Command::new(&target)
+            .spawn()
+            .map_err(|e| tr!("Failed to start the installer: {e}", "설치 프로그램을 시작하지 못했습니다: {e}"))?;
+    }
     Ok(tr!(
         "Downloaded the updater and started the installer.",
         "업데이트 설치 파일을 받고 설치를 시작했습니다."

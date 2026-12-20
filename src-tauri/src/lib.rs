@@ -116,7 +116,7 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         processed += chunk.len();
         if !live_pairs.is_empty() {
             let _ = app.emit("addons-translated", &live_pairs);
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
+            payload = merge_korean_translations(&live_pairs).unwrap_or(payload);
         }
         let _ = app.emit(
             "sync-status",
@@ -124,8 +124,34 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         );
     }
 
-    let saved = cache::save_catalog(&payload.addons, &payload.source_url)?;
+    let pairs: Vec<(String, String)> = payload
+        .addons
+        .iter()
+        .filter_map(|addon| {
+            addon
+                .description_ko
+                .as_ref()
+                .map(|ko| (addon.id.clone(), ko.clone()))
+        })
+        .collect();
+    let saved = merge_korean_translations(&pairs)?;
     Ok(Some(saved))
+}
+
+fn merge_korean_translations(pairs: &[(String, String)]) -> Result<CatalogPayload, String> {
+    let mut latest = cache::load_catalog()?.ok_or_else(|| {
+        tr!("The catalog cache is missing.", "카탈로그 캐시가 없습니다.")
+    })?;
+    let by_id: std::collections::HashMap<&str, &str> = pairs
+        .iter()
+        .map(|(id, ko)| (id.as_str(), ko.as_str()))
+        .collect();
+    for addon in &mut latest.addons {
+        if let Some(ko) = by_id.get(addon.id.as_str()) {
+            addon.description_ko = Some((*ko).to_string());
+        }
+    }
+    cache::save_catalog(&latest.addons, &latest.source_url)
 }
 
 #[tauri::command]
@@ -808,8 +834,25 @@ async fn check_app_update(repo: String) -> Result<AppUpdateInfo, String> {
 }
 
 #[tauri::command]
-async fn download_app_update(download_url: String, asset_name: String) -> Result<String, String> {
-    resolver::download_app_update(&download_url, &asset_name).await
+async fn download_app_update(app: AppHandle) -> Result<String, String> {
+    let settings = cache::load_settings();
+    let repo = settings
+        .release_repo
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(resolver::DEFAULT_RELEASE_REPO);
+    let info = resolver::check_app_update(repo).await?;
+    let download_url = info.download_url.ok_or_else(|| {
+        tr!(
+            "This release has no installer to download.",
+            "이 릴리스에는 받을 설치 파일이 없습니다."
+        )
+    })?;
+    let asset_name = info.asset_name.unwrap_or_else(|| "ABlend-Manager-setup.exe".to_string());
+    let message = resolver::download_app_update(&download_url, &asset_name).await?;
+    app.exit(0);
+    Ok(message)
 }
 
 #[tauri::command]

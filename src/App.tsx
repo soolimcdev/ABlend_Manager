@@ -127,6 +127,7 @@ export default function App() {
 
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
+  const settingsLoaded = useRef(false);
 
   const [syncing, setSyncing] = useState<boolean>(false);
   const [batchInstalling, setBatchInstalling] = useState<boolean>(false);
@@ -388,9 +389,11 @@ export default function App() {
   );
 
   async function persistSettings(next: AppSettings) {
-    settingsRef.current = next;
-    setSettings(next);
-    await updateSettings(next);
+    if (!settingsLoaded.current) return;
+    const safe = { ...next, githubToken: null };
+    settingsRef.current = safe;
+    setSettings(safe);
+    await updateSettings(safe);
   }
 
   async function recordHistory(
@@ -536,6 +539,7 @@ export default function App() {
         setUpdatedAt(catalog.updatedAt);
         settingsRef.current = loadedSettings;
         setSettings(loadedSettings);
+        settingsLoaded.current = true;
         // This effect's closure still holds the pre-load activeLang, so use the loaded one.
         const startLang = loadedSettings.language || "en";
         setCurrentLanguage(startLang);
@@ -559,9 +563,10 @@ export default function App() {
             fetchedPopCategories.current.clear();
       releaseLookupIds.current.clear();
       releaseLookupPaused.current = false;
-      setAddons(live.addons);
+            setAddons(live.addons);
       void syncInstalledReleaseInfo(installedAddonsRef.current, true);
             setUpdatedAt(live.updatedAt);
+            if (live.warnings?.length) setStatusMessage(live.warnings.join(" "));
             const remainKo = live.addons.filter(
               (a) => a.description && !a.descriptionKo
             ).length;
@@ -579,7 +584,11 @@ export default function App() {
                 }
               });
             } else {
-              setStatusMessage(tr(startLang, `Synced ${live.count} add-ons`, `총 ${live.count}개 애드온 동기화 완료`));
+              setStatusMessage(
+                live.warnings?.length
+                  ? live.warnings.join(" ")
+                  : tr(startLang, `Synced ${live.count} add-ons`, `총 ${live.count}개 애드온 동기화 완료`)
+              );
             }
           } catch {
             setStatusMessage(
@@ -611,15 +620,18 @@ export default function App() {
               tr(startLang, `Loaded ${catalog.addons.length} add-ons. Drag a .zip file onto the window to install it right away.`, `총 ${catalog.addons.length}개 애드온 로드 완료. .zip 파일을 창에 끌어다 놓아 바로 설치할 수 있습니다.`)
             );
           }
+          if (catalog.warnings?.length) setStatusMessage(catalog.warnings.join(" "));
           const cacheAgeMs = Date.now() - Date.parse(catalog.updatedAt);
           if (Number.isFinite(cacheAgeMs) && cacheAgeMs > 12 * 60 * 60 * 1000) {
+            setSyncing(true);
             void refreshCatalog(false)
               .then((payload) => {
                 setAddons(payload.addons);
                 setUpdatedAt(payload.updatedAt);
                 if (payload.warnings?.length) setStatusMessage(payload.warnings.join(" "));
               })
-              .catch(() => {});
+              .catch(() => {})
+              .finally(() => setSyncing(false));
           }
         }
       } catch (err) {
@@ -1255,6 +1267,7 @@ export default function App() {
   }
 
   async function handleRefresh() {
+    if (syncing) return;
     setSyncing(true);
     setStatusMessage(tr(activeLang, "Loading the latest list, RECENT.md and official extensions from GitHub...", "GitHub에서 최신 목록, RECENT.md 및 공식 확장을 불러오는 중..."));
     try {
@@ -2060,10 +2073,11 @@ export default function App() {
         onCheckAppUpdate={checkAppUpdate}
         onOpenExternal={(url) => void openExternalUrl(url)}
         onSaveGithubToken={async (token) => {
-          await persistSettings({
+          if (!settingsLoaded.current) return;
+          await updateSettings({
             ...settingsRef.current,
             githubToken: token,
-            hasGithubToken: Boolean(token.trim()),
+            hasGithubToken: token.trim() ? true : settingsRef.current.hasGithubToken,
           });
           const loaded = await getSettings();
           settingsRef.current = loaded;

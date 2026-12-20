@@ -197,11 +197,23 @@ pub fn detect_blender_installations() -> Vec<BlenderInstallation> {
         }
         if let Some(local) = env::var_os("LOCALAPPDATA") {
             let windows_apps = PathBuf::from(local).join("Microsoft").join("WindowsApps");
+            for name in ["blender.exe", "blender-launcher.exe"] {
+                let exe = windows_apps.join(name);
+                if exe.is_file() {
+                    candidates.push((exe, "auto"));
+                }
+            }
+        }
+        if let Some(program_files) = env::var_os("ProgramFiles") {
+            let windows_apps = PathBuf::from(program_files).join("WindowsApps");
             if let Ok(entries) = fs::read_dir(&windows_apps) {
                 for entry in entries.flatten() {
                     let name = entry.file_name().to_string_lossy().to_lowercase();
-                    if name.contains("blender") {
-                        let exe = entry.path().join("blender.exe");
+                    if !name.contains("blender") {
+                        continue;
+                    }
+                    for relative in ["blender.exe", "Blender\\blender.exe"] {
+                        let exe = entry.path().join(relative);
                         if exe.is_file() {
                             candidates.push((exe, "auto"));
                         }

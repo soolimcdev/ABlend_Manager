@@ -316,11 +316,11 @@ export async function checkAppUpdate(repo: string): Promise<AppUpdateInfo> {
   return invoke<AppUpdateInfo>("check_app_update", { repo });
 }
 
-export async function downloadAppUpdate(downloadUrl: string, assetName: string): Promise<string> {
+export async function downloadAppUpdate(): Promise<string> {
   if (!isTauriRuntime()) {
     throw new Error(tr(currentLanguage(), "App updates only work in the desktop app.", "데스크톱 앱에서만 업데이트를 설치할 수 있습니다."));
   }
-  return invoke<string>("download_app_update", { downloadUrl, assetName });
+  return invoke<string>("download_app_update");
 }
 
 export async function detectBlenders(): Promise<BlenderInstallation[]> {
