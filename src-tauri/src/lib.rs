@@ -93,6 +93,11 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         })
         .map(|a| (a.id.clone(), a.description.clone()))
         .collect();
+    let source_by_id: std::collections::HashMap<String, String> = missing_items
+        .iter()
+        .map(|(id, description)| (id.clone(), description.clone()))
+        .collect();
+    let mut translated_pairs: Vec<(String, String, String)> = Vec::new();
 
     if missing_items.is_empty() {
         return Ok(Some(payload));
@@ -120,12 +125,17 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
             if let Some(addon) = payload.addons.iter_mut().find(|addon| addon.id == *id) {
                 addon.description_ko = Some(ko.clone());
             }
+            if let Some(source) = source_by_id.get(id) {
+                translated_pairs.push((id.clone(), source.clone(), ko.clone()));
+            }
             live_pairs.push((id.clone(), ko));
         }
         processed += chunk.len();
         if !live_pairs.is_empty() {
             let _ = app.emit("addons-translated", &live_pairs);
-            payload = merge_korean_translations(&live_pairs).unwrap_or(payload);
+            if let Ok(Some(saved)) = merge_korean_translations(&translated_pairs) {
+                payload = saved;
+            }
         }
         let _ = app.emit(
             "sync-status",
@@ -133,37 +143,44 @@ async fn translate_missing_addons(app: AppHandle) -> Result<Option<CatalogPayloa
         );
     }
 
-    let pairs: Vec<(String, String)> = payload
-        .addons
-        .iter()
-        .filter_map(|addon| {
-            addon
-                .description_ko
-                .as_ref()
-                .filter(|ko| !ko.trim().is_empty())
-                .map(|ko| (addon.id.clone(), ko.clone()))
-        })
-        .collect();
-    if pairs.is_empty() {
+    if translated_pairs.is_empty() {
         return Ok(cache::load_catalog()?.or(Some(payload)));
     }
-    Ok(Some(merge_korean_translations(&pairs)?))
+    match merge_korean_translations(&translated_pairs) {
+        Ok(Some(saved)) => Ok(Some(saved)),
+        Ok(None) => {
+            cache::replace_catalog_if_missing(
+                &payload.addons,
+                &payload.source_url,
+                payload.warnings.clone(),
+            )?;
+            Ok(Some(payload))
+        }
+        Err(err) => Err(err),
+    }
 }
 
-fn merge_korean_translations(pairs: &[(String, String)]) -> Result<CatalogPayload, String> {
-    let mut latest = cache::load_catalog()?.ok_or_else(|| {
-        tr!("The catalog cache is missing.", "카탈로그 캐시가 없습니다.")
-    })?;
-    let by_id: std::collections::HashMap<&str, &str> = pairs
-        .iter()
-        .map(|(id, ko)| (id.as_str(), ko.as_str()))
-        .collect();
-    for addon in &mut latest.addons {
-        if let Some(ko) = by_id.get(addon.id.as_str()) {
-            addon.description_ko = Some((*ko).to_string());
+fn merge_korean_translations(
+    pairs: &[(String, String, String)],
+) -> Result<Option<CatalogPayload>, String> {
+    cache::mutate_catalog(|latest| {
+        let by_id: std::collections::HashMap<&str, (&str, &str)> = pairs
+            .iter()
+            .map(|(id, source, ko)| (id.as_str(), (source.as_str(), ko.as_str())))
+            .collect();
+        for addon in &mut latest.addons {
+            let Some((source, ko)) = by_id.get(addon.id.as_str()) else {
+                continue;
+            };
+            if addon.description != *source {
+                continue;
+            }
+            let current = addon.description_ko.as_deref().unwrap_or("").trim();
+            if current.is_empty() || current.starts_with("[자동 번역") {
+                addon.description_ko = Some((*ko).to_string());
+            }
         }
-    }
-    cache::save_catalog_with_warnings(&latest.addons, &latest.source_url, latest.warnings)
+    })
 }
 
 #[tauri::command]
@@ -172,26 +189,21 @@ async fn translate_single_addon(addon_id: String, source_text: String) -> Result
         return Ok(None);
     };
 
-    if let Ok(Some(mut payload)) = cache::load_catalog() {
-        let mut changed = false;
-        for item in &mut payload.addons {
-            if item.id == addon_id {
+    let _ = cache::mutate_catalog(|payload| {
+        if let Some(item) = payload.addons.iter_mut().find(|item| item.id == addon_id) {
+            let (clean, _) = parser::sanitize_description_text(&item.description);
+            if item.description == source_text || clean == source_text {
                 item.description_ko = Some(ko.clone());
-                changed = true;
-                break;
             }
         }
-        if changed {
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
-        }
-    }
+    });
 
     Ok(Some(ko))
 }
 
 #[tauri::command]
 async fn fetch_category_popularity(category: Option<String>) -> Result<Option<CatalogPayload>, String> {
-    let mut payload = match cache::load_catalog()? {
+    let payload = match cache::load_catalog()? {
         Some(p) => p,
         None => return Ok(None),
     };
@@ -217,19 +229,19 @@ async fn fetch_category_popularity(category: Option<String>) -> Result<Option<Ca
 
     let stars_map = resolver::fetch_github_stars_batch(&missing_repos).await;
     if stars_map.is_empty() {
-        return Ok(Some(payload));
+        return Ok(cache::load_catalog()?.or(Some(payload)));
     }
 
-    for addon in &mut payload.addons {
-        if let Some(ref repo) = addon.github_repo {
-            if let Some(&stars) = stars_map.get(&repo.to_lowercase()) {
-                addon.github_stars = Some(stars);
+    let saved = cache::mutate_catalog(|latest| {
+        for addon in &mut latest.addons {
+            if let Some(ref repo) = addon.github_repo {
+                if let Some(&stars) = stars_map.get(&repo.to_lowercase()) {
+                    addon.github_stars = Some(stars);
+                }
             }
         }
-    }
-
-    let saved = cache::save_catalog(&payload.addons, &payload.source_url)?;
-    Ok(Some(saved))
+    })?;
+    Ok(saved.or(Some(payload)))
 }
 
 #[tauri::command]
@@ -375,7 +387,7 @@ async fn refresh_catalog(
         addons.push(ext);
     }
 
-    cache::save_catalog_with_warnings(&addons, parser::DEFAULT_README_URL, warnings)
+    cache::replace_catalog(&addons, parser::DEFAULT_README_URL, warnings)
 }
 
 #[tauri::command]
@@ -384,18 +396,13 @@ async fn refresh_release_info(
     force: Option<bool>,
 ) -> Result<resolver::ReleaseRefreshBatch, String> {
     let resolved = resolver::refresh_release_info(&addons, force.unwrap_or(false)).await?;
-    if let Ok(Some(mut payload)) = cache::load_catalog() {
-        let mut changed = false;
+    let _ = cache::mutate_catalog(|payload| {
         for (id, info) in &resolved.items {
             if let Some(item) = payload.addons.iter_mut().find(|addon| addon.id == *id) {
                 item.download_info = Some(info.clone());
-                changed = true;
             }
         }
-        if changed {
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
-        }
-    }
+    });
     Ok(resolved)
 }
 
@@ -454,19 +461,11 @@ async fn check_addon_compatibility(addon: Addon) -> Result<CompatibilityInfo, St
 
     let info = resolver::check_github_compatibility(&repo).await?;
 
-    if let Ok(Some(mut payload)) = cache::load_catalog() {
-        let mut changed = false;
-        for item in &mut payload.addons {
-            if item.id == addon.id {
-                item.compatibility = Some(info.clone());
-                changed = true;
-                break;
-            }
+    let _ = cache::mutate_catalog(|payload| {
+        if let Some(item) = payload.addons.iter_mut().find(|item| item.id == addon.id) {
+            item.compatibility = Some(info.clone());
         }
-        if changed {
-            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
-        }
-    }
+    });
 
     Ok(info)
 }

@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard};
 
 use chrono::Utc;
 
@@ -96,6 +97,47 @@ fn catalog_path() -> PathBuf {
     app_data_dir().join("addons.json")
 }
 
+static CATALOG_LOCK: Mutex<()> = Mutex::new(());
+
+fn catalog_guard() -> MutexGuard<'static, ()> {
+    CATALOG_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Load, change, and save the catalog while no other catalog write can land in between.
+pub fn mutate_catalog(
+    mutate: impl FnOnce(&mut CatalogPayload),
+) -> Result<Option<CatalogPayload>, String> {
+    let _guard = catalog_guard();
+    let Some(mut payload) = load_catalog_unlocked()? else {
+        return Ok(None);
+    };
+    mutate(&mut payload);
+    save_catalog_unlocked(&payload.addons, &payload.source_url, payload.warnings.clone()).map(Some)
+}
+
+pub fn replace_catalog(
+    addons: &[Addon],
+    source_url: &str,
+    warnings: Vec<String>,
+) -> Result<CatalogPayload, String> {
+    let _guard = catalog_guard();
+    save_catalog_unlocked(addons, source_url, warnings)
+}
+
+pub fn replace_catalog_if_missing(
+    addons: &[Addon],
+    source_url: &str,
+    warnings: Vec<String>,
+) -> Result<CatalogPayload, String> {
+    let _guard = catalog_guard();
+    if let Some(existing) = load_catalog_unlocked()? {
+        return Ok(existing);
+    }
+    save_catalog_unlocked(addons, source_url, warnings)
+}
+
 fn settings_path() -> PathBuf {
     app_data_dir().join("settings.json")
 }
@@ -105,6 +147,15 @@ pub fn save_catalog(addons: &[Addon], source_url: &str) -> Result<CatalogPayload
 }
 
 pub fn save_catalog_with_warnings(
+    addons: &[Addon],
+    source_url: &str,
+    warnings: Vec<String>,
+) -> Result<CatalogPayload, String> {
+    let _guard = catalog_guard();
+    save_catalog_unlocked(addons, source_url, warnings)
+}
+
+fn save_catalog_unlocked(
     addons: &[Addon],
     source_url: &str,
     warnings: Vec<String>,
@@ -129,6 +180,11 @@ pub fn save_catalog_with_warnings(
 }
 
 pub fn load_catalog() -> Result<Option<CatalogPayload>, String> {
+    let _guard = catalog_guard();
+    load_catalog_unlocked()
+}
+
+fn load_catalog_unlocked() -> Result<Option<CatalogPayload>, String> {
     let path = catalog_path();
     if !path.exists() {
         return Ok(None);

@@ -575,15 +575,21 @@ export default function App() {
               setStatusMessage(
                 tr(startLang, `Loaded ${live.count} add-ons. Translating ${remainKo} into Korean, including official extensions...`, `전체 ${live.count}개 로드 완료, 공식 확장 포함 ${remainKo}개 한국어 번역 중...`)
               );
-              void translateMissingAddons().then((translated) => {
-                if (translated) {
-                  setAddons(translated.addons);
-                  setUpdatedAt(translated.updatedAt);
+              void translateMissingAddons()
+                .then((translated) => {
+                  if (translated) {
+                    setAddons(translated.addons);
+                    setUpdatedAt(translated.updatedAt);
+                    setStatusMessage(
+                      tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                    );
+                  }
+                })
+                .catch((err) => {
                   setStatusMessage(
-                    tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                    tr(startLang, `Korean translation failed: ${String(err)}`, `한국어 번역 실패: ${String(err)}`)
                   );
-                }
-              });
+                });
             } else {
               setStatusMessage(
                 live.warnings?.length
@@ -607,15 +613,21 @@ export default function App() {
             setStatusMessage(
               tr(startLang, `Loaded ${catalog.addons.length} add-ons. Translating ${missingKo} into Korean, including official extensions...`, `총 ${catalog.addons.length}개 로드됨 — 공식 확장 포함 ${missingKo}개 한국어 번역 중...`)
             );
-            void translateMissingAddons().then((translated) => {
-              if (translated) {
-                setAddons(translated.addons);
-                setUpdatedAt(translated.updatedAt);
+            void translateMissingAddons()
+              .then((translated) => {
+                if (translated) {
+                  setAddons(translated.addons);
+                  setUpdatedAt(translated.updatedAt);
+                  setStatusMessage(
+                    tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                  );
+                }
+              })
+              .catch((err) => {
                 setStatusMessage(
-                  tr(startLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+                  tr(startLang, `Korean translation failed: ${String(err)}`, `한국어 번역 실패: ${String(err)}`)
                 );
-              }
-            });
+              });
           } else {
             setStatusMessage(
               tr(startLang, `Loaded ${catalog.addons.length} add-ons. Drag a .zip file onto the window to install it right away.`, `총 ${catalog.addons.length}개 애드온 로드 완료. .zip 파일을 창에 끌어다 놓아 바로 설치할 수 있습니다.`)
@@ -1290,17 +1302,23 @@ export default function App() {
         setStatusMessage(
           tr(activeLang, `Refreshed (${payload.count} add-ons). Translating ${remainKo} into Korean, including official extensions...`, `새로고침 완료(총 ${payload.count}개), 공식 확장 포함 ${remainKo}개 한국어 번역 중...`)
         );
-        void translateMissingAddons().then((translated) => {
-          if (translated) {
-            setAddons(translated.addons);
-            setUpdatedAt(translated.updatedAt);
+        void translateMissingAddons()
+          .then((translated) => {
+            if (translated) {
+              setAddons(translated.addons);
+              setUpdatedAt(translated.updatedAt);
+              setStatusMessage(
+                payload.warnings?.length
+                  ? payload.warnings.join(" ")
+                  : tr(activeLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+              );
+            }
+          })
+          .catch((err) => {
             setStatusMessage(
-              payload.warnings?.length
-                ? payload.warnings.join(" ")
-                : tr(activeLang, `Korean translation done for ${translated.addons.length} add-ons`, `총 ${translated.addons.length}개 애드온 한국어 번역 완료`)
+              tr(activeLang, `Korean translation failed: ${String(err)}`, `한국어 번역 실패: ${String(err)}`)
             );
-          }
-        });
+          });
       } else {
         setStatusMessage(
           payload.warnings?.length
