@@ -4,6 +4,7 @@ pub mod i18n;
 pub mod blender;
 pub mod cache;
 pub mod extensions;
+pub mod integrity;
 pub mod models;
 pub mod parser;
 pub mod resolver;
@@ -237,6 +238,7 @@ async fn refresh_catalog(
     let mut existing_by_source: HashMap<String, String> = HashMap::new();
     let mut existing_stars: HashMap<String, u64> = HashMap::new();
     let mut existing_compat: HashMap<String, CompatibilityInfo> = HashMap::new();
+    let mut existing_releases: HashMap<String, DownloadInfo> = HashMap::new();
     if let Ok(Some(prev)) = cache::load_catalog() {
         for item in prev.addons {
             if let Some(ko) = item.description_ko {
@@ -250,6 +252,16 @@ async fn refresh_catalog(
                 }
                 if let Some(compat) = item.compatibility {
                     existing_compat.insert(repo.to_lowercase(), compat);
+                }
+                if let Some(info) = item.download_info {
+                    if info
+                        .release_tag
+                        .as_deref()
+                        .map(|tag| !tag.trim().is_empty())
+                        .unwrap_or(false)
+                    {
+                        existing_releases.insert(repo.to_lowercase(), info);
+                    }
                 }
             }
         }
@@ -267,6 +279,9 @@ async fn refresh_catalog(
             }
             if let Some(compat) = existing_compat.get(&key) {
                 addon.compatibility = Some(compat.clone());
+            }
+            if let Some(info) = existing_releases.get(&key) {
+                addon.download_info = Some(info.clone());
             }
         }
     }
@@ -301,6 +316,24 @@ async fn refresh_catalog(
     }
 
     cache::save_catalog(&addons, parser::DEFAULT_README_URL)
+}
+
+#[tauri::command]
+async fn refresh_release_info(addons: Vec<Addon>) -> Result<Vec<(String, DownloadInfo)>, String> {
+    let resolved = resolver::refresh_release_info(&addons).await?;
+    if let Ok(Some(mut payload)) = cache::load_catalog() {
+        let mut changed = false;
+        for (id, info) in &resolved {
+            if let Some(item) = payload.addons.iter_mut().find(|addon| addon.id == *id) {
+                item.download_info = Some(info.clone());
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = cache::save_catalog(&payload.addons, &payload.source_url);
+        }
+    }
+    Ok(resolved)
 }
 
 #[tauri::command]
@@ -391,14 +424,23 @@ async fn download_and_install_addon(
         return Err(tr!("This external link doesn't support direct download.", "직접 다운로드가 지원되지 않는 외부 링크입니다."));
     }
 
+    if auto_install {
+        blender::ensure_blender_closed()?;
+    }
+
     let dest_dir = cache::active_download_dir();
 
+    let expected_hash = crate::integrity::expected_sha256(
+        info.content_hash.as_deref(),
+        &info.download_url,
+    );
     let zip_path = resolver::download_zip_file(
         &app,
         &addon.id,
         &info.download_url,
         &dest_dir,
         info.asset_name.as_deref(),
+        expected_hash.as_deref(),
     )
     .await?;
 
@@ -755,6 +797,7 @@ pub fn run() {
             fetch_category_popularity,
             refresh_catalog,
             resolve_addon_download,
+            refresh_release_info,
             fetch_addon_previews,
             fetch_release_notes,
             fetch_custom_github_addon,

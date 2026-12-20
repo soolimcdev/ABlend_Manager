@@ -137,6 +137,11 @@ pub async fn fetch_official_extensions() -> Result<Vec<Addon>, String> {
             _ => continue,
         };
         let archive_url = resolve_archive_url(archive_url_raw);
+        let content_hash = item
+            .get("archive_hash")
+            .and_then(|v| v.as_str())
+            .and_then(crate::integrity::normalize_sha256)
+            .or_else(|| crate::integrity::sha256_from_download_url(&archive_url));
 
         let website = item
             .get("website")
@@ -198,6 +203,7 @@ pub async fn fetch_official_extensions() -> Result<Vec<Addon>, String> {
                 default_branch: None,
                 can_direct_download: true,
                 note: tr!("Direct ZIP install from official Blender Extensions (v{version})", "공식 Blender Extensions (v{version}) 직접 ZIP 설치"),
+                content_hash,
             }),
             github_stars: None,
             release_downloads: None,

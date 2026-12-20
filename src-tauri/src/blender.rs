@@ -523,6 +523,7 @@ pub fn toggle_installed_addon(
     module: &str,
     enable: bool,
 ) -> Result<String, String> {
+    ensure_blender_closed()?;
     let exe = Path::new(&blender.executable_path);
     if !exe.exists() {
         return Err(tr!("Blender executable not found: {}", "블렌더 실행 파일을 찾을 수 없습니다: {}", exe.display()));
@@ -538,7 +539,9 @@ import bpy, json
 mod = __MOD__
 res = {'ok': False, 'error': ''}
 try:
-    __OP__
+    result = __OP__
+    if 'FINISHED' not in result:
+        raise RuntimeError('Blender did not finish changing the add-on state: ' + str(result))
     bpy.ops.wm.save_userpref()
     res['ok'] = True
 except Exception as exc:
@@ -579,6 +582,7 @@ pub fn apply_addon_profile(
     profile_name: &str,
     enabled_modules: &[String],
 ) -> Result<String, String> {
+    ensure_blender_closed()?;
     let exe = Path::new(&blender.executable_path);
     if !exe.exists() {
         return Err(tr!("Blender executable not found: {}", "블렌더 실행 파일을 찾을 수 없습니다: {}", exe.display()));
@@ -602,14 +606,16 @@ for mod in addon_utils.modules(refresh=True):
     m = mod.__name__
     if m in target_set and m not in enabled_set:
         try:
-            bpy.ops.preferences.addon_enable(module=m)
-            en_cnt += 1
+            result = bpy.ops.preferences.addon_enable(module=m)
+            if 'FINISHED' in result:
+                en_cnt += 1
         except Exception:
             pass
     elif m not in target_set and m in enabled_set:
         try:
-            bpy.ops.preferences.addon_disable(module=m)
-            dis_cnt += 1
+            result = bpy.ops.preferences.addon_disable(module=m)
+            if 'FINISHED' in result:
+                dis_cnt += 1
         except Exception:
             pass
 bpy.ops.wm.save_userpref()
@@ -639,6 +645,7 @@ pub fn remove_installed_addon(
     blender: &BlenderInstallation,
     module: &str,
 ) -> Result<String, String> {
+    ensure_blender_closed()?;
     let exe = Path::new(&blender.executable_path);
     if !exe.exists() {
         return Err(tr!("Blender executable not found: {}", "블렌더 실행 파일을 찾을 수 없습니다: {}", exe.display()));
@@ -665,12 +672,14 @@ try:
                     repo_idx = idx
                     break
             try:
-                bpy.ops.extensions.package_uninstall(repo_index=repo_idx, pkg_id=pkg_id)
-                removed = True
+                result = bpy.ops.extensions.package_uninstall(repo_index=repo_idx, pkg_id=pkg_id)
+                removed = 'FINISHED' in result
             except Exception:
                 removed = False
     if not removed:
-        bpy.ops.preferences.addon_remove(module=mod)
+        result = bpy.ops.preferences.addon_remove(module=mod)
+        if 'FINISHED' not in result:
+            raise RuntimeError('Blender did not finish removing the add-on: ' + str(result))
     bpy.ops.wm.save_userpref()
     res['ok'] = True
 except Exception as exc:
@@ -829,6 +838,7 @@ pub fn migrate_addons_between_blenders(
     source: &BlenderInstallation,
     target: &BlenderInstallation,
 ) -> Result<MigrationResult, String> {
+    ensure_blender_closed()?;
     if source.executable_path == target.executable_path {
         return Err(tr!("Source and target Blender versions are the same.", "원본과 대상 블렌더 버전이 같습니다."));
     }
@@ -997,6 +1007,7 @@ pub fn backup_blender_profile(
     blender: &BlenderInstallation,
     dest_dir: &Path,
 ) -> Result<BackupResult, String> {
+    ensure_blender_closed()?;
     let (config_dir, addons_dir, ext_dir) = query_blender_user_dirs(blender)?;
     fs::create_dir_all(dest_dir).map_err(|e| tr!("Failed to create backup folder: {e}", "백업 폴더 생성 실패: {e}"))?;
 
@@ -1066,6 +1077,7 @@ pub fn restore_blender_profile(
     blender: &BlenderInstallation,
     backup_zip: &Path,
 ) -> Result<String, String> {
+    ensure_blender_closed()?;
     if !backup_zip.is_file() {
         return Err(tr!("Backup ZIP not found: {}", "백업 ZIP 파일을 찾을 수 없습니다: {}", backup_zip.display()));
     }
@@ -1164,6 +1176,11 @@ pub fn install_addon_zip(
     zip_path: &Path,
     enable: bool,
 ) -> InstallResult {
+    if let Err(message) = ensure_blender_closed() {
+        let mut result = blender_closed_install_error(blender, zip_path);
+        result.message = message;
+        return result;
+    }
     let exe = Path::new(&blender.executable_path);
     if !exe.exists() {
         return InstallResult {
@@ -1211,17 +1228,21 @@ try:
     used_ext_api = False
     if is_extension and hasattr(bpy.ops, 'extensions') and hasattr(bpy.ops.extensions, 'package_install_files'):
         try:
-            bpy.ops.extensions.package_install_files(repo='user_default', filepath=zip_path, enable_on_install=enable_addon)
-            used_ext_api = True
+            ext_result = bpy.ops.extensions.package_install_files(repo='user_default', filepath=zip_path, enable_on_install=enable_addon)
+            used_ext_api = 'FINISHED' in ext_result
         except Exception:
             used_ext_api = False
     if not used_ext_api:
-        bpy.ops.preferences.addon_install(overwrite=True, filepath=zip_path)
+        install_result = bpy.ops.preferences.addon_install(overwrite=True, filepath=zip_path)
+        if 'FINISHED' not in install_result:
+            raise RuntimeError('Blender did not finish installing the add-on: ' + str(install_result))
     after = {m.__name__ for m in addon_utils.modules(refresh=True)}
     new_mods = sorted(after - before)
     if enable_addon and not used_ext_api:
         for mod in new_mods:
-            bpy.ops.preferences.addon_enable(module=mod)
+            enable_result = bpy.ops.preferences.addon_enable(module=mod)
+            if 'FINISHED' not in enable_result:
+                raise RuntimeError('Blender did not finish enabling ' + mod + ': ' + str(enable_result))
     bpy.ops.wm.save_userpref()
     result['ok'] = True
     result['modules'] = new_mods
@@ -1327,6 +1348,33 @@ pub fn launch_blender(blender: &BlenderInstallation) -> Result<String, String> {
         .spawn()
         .map_err(|e| tr!("Failed to launch Blender: {e}", "블렌더 실행 실패: {e}"))?;
     Ok(tr!("Launched Blender {}.", "Blender {}을(를) 실행했습니다.", blender.version))
+}
+
+pub fn ensure_blender_closed() -> Result<(), String> {
+    if is_blender_running() {
+        Err(tr!(
+            "Blender is running. Close Blender, then try again.",
+            "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요."
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn blender_closed_install_error(blender: &BlenderInstallation, zip_path: &Path) -> InstallResult {
+    InstallResult {
+        success: false,
+        message: tr!(
+            "Blender is running. Close Blender, then try again.",
+            "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요."
+        ),
+        blender_version: blender.version.clone(),
+        zip_path: zip_path.to_string_lossy().to_string(),
+        installed_modules: Vec::new(),
+        stdout: String::new(),
+        stderr: String::new(),
+        returncode: -5,
+    }
 }
 
 pub fn is_blender_running() -> bool {

@@ -54,6 +54,7 @@ import {
   openAddonFolder,
   openExternalUrl,
   refreshCatalog,
+  refreshReleaseInfo,
   removeInstalledAddon,
   resolveAddonDownload,
   restoreBlenderProfile,
@@ -154,6 +155,9 @@ export default function App() {
   const [loadingReleaseNotesFor, setLoadingReleaseNotesFor] = useState<string | null>(null);
 
   const fetchedPopCategories = useRef<Set<string>>(new Set());
+  const releaseLookupIds = useRef<Set<string>>(new Set());
+  const addonsRef = useRef<Addon[]>([]);
+  addonsRef.current = addons;
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const catBarRef = useRef<HTMLDivElement | null>(null);
   const activeTheme: "light" | "dark" = settings.theme === "dark" ? "dark" : "light";
@@ -415,7 +419,60 @@ export default function App() {
     }
   }
 
-  async function refreshInstalledList(blender: BlenderInstallation | null) {
+  async function blenderClosedOrWarn(): Promise<boolean> {
+    if (!(await isBlenderRunning())) return true;
+    const warn = tr(
+      activeLang,
+      "Blender is running. Close Blender, then try again.",
+      "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요."
+    );
+    setStatusMessage(warn);
+    setDetailStatus(warn);
+    return false;
+  }
+
+  async function syncInstalledReleaseInfo(installed: InstalledAddon[], force = false) {
+    const catalog = [...(settingsRef.current.customAddons ?? []), ...addonsRef.current];
+    const targets = catalog.filter((addon) => {
+      if (!findInstalledAddon(addon, installed)) return false;
+      if (!addon.isGithub && !addon.githubRepo) return false;
+      if (!force && releaseLookupIds.current.has(addon.id)) return false;
+      const tag = addon.downloadInfo?.releaseTag?.trim();
+      const branchOnly = addon.downloadInfo?.strategy === "github_branch";
+      return force || !tag || branchOnly;
+    });
+    if (targets.length === 0) return;
+    for (const addon of targets) releaseLookupIds.current.add(addon.id);
+    try {
+      const resolved = await refreshReleaseInfo(targets);
+      if (resolved.length === 0) return;
+      const byId = new Map(resolved);
+      setAddons((prev) =>
+        prev.map((addon) => {
+          const info = byId.get(addon.id);
+          return info ? { ...addon, downloadInfo: info } : addon;
+        })
+      );
+      const cur = settingsRef.current;
+      const custom = cur.customAddons ?? [];
+      if (custom.some((addon) => byId.has(addon.id))) {
+        await persistSettings({
+          ...cur,
+          customAddons: custom.map((addon) => {
+            const info = byId.get(addon.id);
+            return info ? { ...addon, downloadInfo: info } : addon;
+          }),
+        });
+      }
+    } catch (err) {
+      for (const addon of targets) releaseLookupIds.current.delete(addon.id);
+      setStatusMessage(
+        tr(activeLang, `Could not check add-on updates: ${String(err)}`, `애드온 업데이트를 확인하지 못했습니다: ${String(err)}`)
+      );
+    }
+  }
+
+  async function refreshInstalledList(blender: BlenderInstallation | null, forceReleaseLookup = false) {
     if (!blender) {
       setInstalledAddons([]);
       return;
@@ -424,6 +481,7 @@ export default function App() {
     try {
       const list = await listInstalledAddons(blender);
       setInstalledAddons(list);
+      void syncInstalledReleaseInfo(list, forceReleaseLookup);
     } catch (err) {
       setInstalledAddons([]);
       setStatusMessage(tr(activeLang, `Error listing installed add-ons: ${String(err)}`, `설치된 애드온 조회 오류: ${String(err)}`));
@@ -478,6 +536,7 @@ export default function App() {
           try {
             const live = await refreshCatalog(false);
             fetchedPopCategories.current.clear();
+            releaseLookupIds.current.clear();
             setAddons(live.addons);
             setUpdatedAt(live.updatedAt);
             const remainKo = live.addons.filter(
@@ -683,6 +742,11 @@ export default function App() {
   }, [activeBlender?.executablePath]);
 
   useEffect(() => {
+    if (installedAddons.length === 0 || addons.length === 0) return;
+    void syncInstalledReleaseInfo(installedAddons);
+  }, [installedAddons, addons]);
+
+  useEffect(() => {
     if (addons.length === 0) return;
     if (fetchedPopCategories.current.has(selectedCategory)) return;
 
@@ -722,6 +786,7 @@ export default function App() {
       );
       return;
     }
+    if (!(await blenderClosedOrWarn())) return;
 
     const qItems: TaskQueueItem[] = zipPaths.map((zp, idx) => ({
       id: `drop-${Date.now()}-${idx}`,
@@ -780,6 +845,12 @@ export default function App() {
       return {
         ok: false,
         message: tr(activeLang, "Set a Blender path to install into first.", "먼저 설치할 블렌더 경로를 설정해 주세요."),
+      };
+    }
+    if (!(await blenderClosedOrWarn())) {
+      return {
+        ok: false,
+        message: tr(activeLang, "Blender is running. Close Blender, then try again.", "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요."),
       };
     }
     try {
@@ -901,6 +972,7 @@ export default function App() {
 
   async function handleApplyProfile(profile: AddonProfile) {
     if (!activeBlender) return;
+    if (!(await blenderClosedOrWarn())) return;
     const msg = await applyAddonProfile(
       activeBlender,
       profile.name,
@@ -920,6 +992,9 @@ export default function App() {
 
   async function handleBackupBlender(): Promise<string> {
     if (!activeBlender) return tr(activeLang, "No Blender is selected.", "선택된 블렌더가 없습니다.");
+    if (!(await blenderClosedOrWarn())) {
+      return tr(activeLang, "Blender is running. Close Blender, then try again.", "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요.");
+    }
     try {
       const res = await backupBlenderProfile(activeBlender);
       setStatusMessage(res.message);
@@ -932,6 +1007,9 @@ export default function App() {
 
   async function handleRestoreBlender(zipPath: string): Promise<string> {
     if (!activeBlender) return tr(activeLang, "No Blender is selected.", "선택된 블렌더가 없습니다.");
+    if (!(await blenderClosedOrWarn())) {
+      return tr(activeLang, "Blender is running. Close Blender, then try again.", "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요.");
+    }
     try {
       const msg = await restoreBlenderProfile(activeBlender, zipPath);
       setStatusMessage(msg);
@@ -979,6 +1057,7 @@ export default function App() {
       setStatusMessage(tr(activeLang, `${label} failed: set a Blender to install into first.`, `${label} 실패: 설치할 블렌더를 먼저 설정해 주세요.`));
       return;
     }
+    if (!(await blenderClosedOrWarn())) return;
     if (targets.length === 0) {
       setStatusMessage(tr(activeLang, `${label}: no add-ons to process.`, `${label} 대상 애드온이 없습니다.`));
       return;
@@ -1148,6 +1227,7 @@ export default function App() {
     try {
       const payload = await refreshCatalog(false);
       fetchedPopCategories.current.clear();
+      releaseLookupIds.current.clear();
       setAddons(payload.addons);
       setUpdatedAt(payload.updatedAt);
       const remainKo = payload.addons.filter(
@@ -1223,13 +1303,8 @@ export default function App() {
   }
 
   async function handleDownloadOrInstall(addon: Addon, autoInstall: boolean) {
-    if (autoInstall && (await isBlenderRunning())) {
-      const warn =
-        activeLang === "ko"
-          ? tr(activeLang, "Blender is running. If the install or update fails because files are locked, close Blender and try again.", "블렌더가 현재 실행 중입니다. 파일 잠금으로 설치/업데이트가 실패하면 블렌더를 닫고 다시 시도해 주세요.")
-          : "Blender is currently running. If installing/updating fails due to locked files, close Blender and try again.";
-      setStatusMessage(warn);
-      setDetailStatus(warn);
+    if (autoInstall && !(await blenderClosedOrWarn())) {
+      return;
     }
     if (batchInstalling || updatingAll || busyMessage !== null) {
       setDetailStatus(tr(activeLang, "Try again after the current install or update finishes.", "다른 설치/업데이트 작업이 끝난 뒤 다시 시도해 주세요."));
@@ -1341,6 +1416,9 @@ export default function App() {
     source: BlenderInstallation,
     target: BlenderInstallation
   ): Promise<string> {
+    if (!(await blenderClosedOrWarn())) {
+      return tr(activeLang, "Blender is running. Close Blender, then try again.", "블렌더가 실행 중입니다. 블렌더를 종료한 뒤 다시 시도해 주세요.");
+    }
     try {
       const res = await migrateAddonsBetweenBlenders(source, target);
       setStatusMessage(res.message);
@@ -1843,6 +1921,7 @@ export default function App() {
             installedEnabled={selectedInstalled?.enabled ?? false}
             onToggleInstalled={async (mod, enable) => {
               if (!activeBlender) return;
+              if (!(await blenderClosedOrWarn())) return;
               const msg = await toggleInstalledAddon(activeBlender, mod, enable);
               setStatusMessage(msg);
               setDetailStatus(msg);
@@ -1850,13 +1929,7 @@ export default function App() {
             }}
             onRemoveInstalled={async (mod) => {
               if (!activeBlender) return;
-              if (await isBlenderRunning()) {
-                const warn =
-                  activeLang === "ko"
-                    ? tr(activeLang, "Blender is running. If removal fails, close Blender and try again.", "블렌더가 실행 중입니다. 삭제가 실패하면 블렌더를 종료한 뒤 다시 시도해 주세요.")
-                    : "Blender is currently running. Close Blender if removal fails due to locked files.";
-                setStatusMessage(warn);
-              }
+              if (!(await blenderClosedOrWarn())) return;
               const msg = await removeInstalledAddon(activeBlender, mod);
               setStatusMessage(msg);
               setDetailStatus(msg);
@@ -1975,17 +2048,19 @@ export default function App() {
         profiles={settings.addonProfiles ?? []}
         recentViewedAddons={recentViewedAddons}
         activityHistory={settings.activityHistory ?? []}
-        onRefresh={() => void refreshInstalledList(activeBlender)}
+        onRefresh={() => void refreshInstalledList(activeBlender, true)}
         onUpdate={handleUpdateAddons}
         onOpenFolder={handleOpenFolder}
         onToggle={async (mod, enable) => {
           if (!activeBlender) return;
+          if (!(await blenderClosedOrWarn())) return;
           const msg = await toggleInstalledAddon(activeBlender, mod, enable);
           setStatusMessage(msg);
           await refreshInstalledList(activeBlender);
         }}
         onRemove={async (mod) => {
           if (!activeBlender) return;
+          if (!(await blenderClosedOrWarn())) return;
           const msg = await removeInstalledAddon(activeBlender, mod);
           setStatusMessage(msg);
           await recordHistory("remove", mod, msg);
