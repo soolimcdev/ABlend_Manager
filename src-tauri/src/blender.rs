@@ -1159,6 +1159,17 @@ except Exception:
             tr!(", {} failed", ", {}개 실패", failed.len())
         }
     );
+    let message = if enabled_modules.is_none() {
+        format!(
+            "{message} {}",
+            tr!(
+                "The source add-on list could not be read, so copied add-ons were left disabled.",
+                "원본 애드온 목록을 읽지 못해 복사한 애드온은 꺼 둔 상태로 두었습니다."
+            )
+        )
+    } else {
+        message
+    };
 
     Ok(MigrationResult {
         copied_count,

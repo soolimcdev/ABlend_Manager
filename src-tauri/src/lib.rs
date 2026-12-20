@@ -489,7 +489,7 @@ async fn download_and_install_addon(
         Some(dl) if dl.strategy == "blender_extension" && dl.can_direct_download => dl,
         Some(dl) if dl.strategy == "github_release" => {
             // Recheck the latest release so an update does not reuse a stale cached asset.
-            resolver::resolve_addon_download(&addon).await.unwrap_or(dl)
+            resolver::resolve_addon_download(&addon).await?
         }
         _ => resolver::resolve_addon_download(&addon).await?,
     };
